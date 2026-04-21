@@ -2,15 +2,16 @@
 
 Automatically match Complementary User Entity Controls (CUECs) from a vendor assurance report (ISAE 3402 / SOC 2) to controls in your organization's own control documentation.
 
-Built as part of the [SAAF Project](https://saafproject.com) (Shared Audit Agents Framework), a co-creative initiative where IT and internal auditors from 45+ organizations build AI audit agents together.
+Built as part of the [SAAF Project](https://saafproject.com) — a co-creative initiative where IT and internal auditors from 45+ organizations build AI audit agents together.
 
 ## What it does
 
-You give it two documents — a vendor's assurance report and your organization's control report. It reads both, extracts every CUEC from the vendor report, matches each one to the most relevant organizational control, and produces three deliverables:
+Give it two documents — a vendor's assurance report and your organization's control report. It reads both, extracts every CUEC from the vendor report, matches each one to the most relevant organizational control, and produces four deliverables:
 
-1. **CUEC match table** — every CUEC with its matched control reference, description, and rationale (Matched / Partial / No match)
-2. **CSV export** — for import into Google Sheets or Excel
-3. **Gap findings** — unmatched and partially matched CUECs written as structured findings conforming to the [SAAF finding schema](https://saafproject.com)
+1. **HTML report** — RAG status (Red / Amber / Green), summary statistics, and full match table — open directly in a browser
+2. **CUEC match table** — every CUEC with its matched control reference, description, and rationale
+3. **CSV export** — for import into Google Sheets or Excel
+4. **Gap findings** — unmatched and partially matched CUECs as structured findings conforming to the [SAAF finding schema](https://saafproject.com)
 
 ## Why this matters
 
@@ -23,7 +24,7 @@ PDF, DOCX, TXT
 ## Setup
 
 ```bash
-git clone https://github.com/immistyle/CUEC_Crosscheck.git
+git clone https://github.com/SAAF-Project/CUEC_Crosscheck.git
 cd CUEC_Crosscheck
 python3 -m venv .venv
 source .venv/bin/activate
@@ -51,17 +52,35 @@ python3 cuec_crosscheck.py \
 
 | File | Format | Purpose |
 |---|---|---|
-| `cuec_matches.md` | Markdown | Full match table for review |
+| `report.html` | HTML | RAG status banner, stats, and full match table — open in browser |
+| `cuec_matches.md` | Markdown | Full match table for review or documentation |
 | `cuec_matches.csv` | CSV | Import into Google Sheets / Excel |
 | `gap_findings.json` | JSON | Structured gap findings (SAAF finding schema) |
+
+## RAG status
+
+The HTML report shows an overall Red / Amber / Green status:
+
+| Status | Condition |
+|---|---|
+| Red | One or more CUECs have no matching organizational control |
+| Amber | One or more CUECs are only partially covered |
+| Green | All CUECs are matched to organizational controls |
 
 ## Match statuses
 
 | Status | Meaning |
 |---|---|
-| ✅ Matched | A control in the organizational report substantively covers the CUEC |
-| ⚠️ Partial | A related control exists but does not fully cover the CUEC intent |
-| ❌ No match | No matching control was found in the organizational report |
+| Matched | A control in the organizational report substantively covers the CUEC |
+| Partial | A related control exists but does not fully cover the CUEC intent |
+| No match | No matching control was found in the organizational report |
+
+## Gap finding risk ratings
+
+| Risk | Condition |
+|---|---|
+| High | CUEC has no matching control (No match) |
+| Medium | CUEC is only partially covered (Partial) |
 
 ## Applicable standards
 
@@ -74,6 +93,7 @@ python3 cuec_crosscheck.py \
 - The agent only references controls explicitly present in the provided documents. It cannot assess controls that exist but are undocumented.
 - Determining whether a matched control is *sufficient* requires auditor judgement.
 - Do not submit real client names, personal data, or sensitive financial figures to the API. Use anonymised or synthetic documents for testing.
+- AI-assisted output. Results require auditor review before reliance.
 
 ## Sample inputs
 
