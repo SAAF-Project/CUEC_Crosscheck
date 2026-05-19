@@ -17,6 +17,23 @@ Give it two documents — a vendor's assurance report and your organization's co
 
 ISAE 3402 and SOC 2 reports include CUECs — controls that *your* organization must have in place for the vendor's assurance to be meaningful. Manually extracting and matching these across multiple vendor reports is time-consuming and error-prone. This agent automates the substantive matching so auditors can focus on reviewing and judging results rather than hunting through documents.
 
+## Completeness check
+
+Before running the crosscheck, the agent makes a separate, focused call to Claude to inventory every CUEC in the vendor report. After the crosscheck completes, it verifies that every CUEC identified in the pre-check was processed in the output. If any are missing, the agent logs an error with the specific CUEC IDs that were dropped. This guards against silent omissions in the AI output.
+
+## Audit log and AI reasoning
+
+Every run produces a `cuec_crosscheck.log` file alongside the other outputs. The log captures:
+
+- **Input provenance** — absolute file paths and byte sizes of both input documents
+- **System prompt version** — SHA-256 of the prompt used, so you can tell if the prompt changed between runs
+- **API call metadata** — Anthropic message ID, model, stop reason, input/output token counts, and elapsed time for each call
+- **Chain-of-thought reasoning** — Claude's reasoning prose (written before the structured JSON output) is captured verbatim at DEBUG level, giving auditors a traceable record of how each matching decision was reached
+- **Per-match decisions** — CUEC ID, match status, org control reference, and rationale logged individually
+- **Completeness check result** — PASSED / FAILED with a diff of missing or unexpected CUEC IDs
+
+The console shows INFO-level progress. The log file captures everything at DEBUG level and is written to the same output directory as the other artefacts, so it can be included in the evidence package.
+
 ## Supported input formats
 
 PDF, DOCX, TXT
@@ -56,6 +73,7 @@ python3 cuec_crosscheck.py \
 | `cuec_matches.md` | Markdown | Full match table for review or documentation |
 | `cuec_matches.csv` | CSV | Import into Google Sheets / Excel |
 | `gap_findings.json` | JSON | Structured gap findings (SAAF finding schema) |
+| `cuec_crosscheck.log` | Text | Full audit log incl. CoT reasoning (DEBUG) |
 
 ## RAG status
 
@@ -92,6 +110,7 @@ The HTML report shows an overall Red / Amber / Green status:
 
 - The agent only references controls explicitly present in the provided documents. It cannot assess controls that exist but are undocumented.
 - Determining whether a matched control is *sufficient* requires auditor judgement.
+- The completeness check compares CUEC IDs by exact string match. If the pre-check and the crosscheck assign different IDs to the same control (which can happen when the source document has no explicit IDs), a false mismatch may be logged — review the log before treating a FAILED result as conclusive.
 - Do not submit real client names, personal data, or sensitive financial figures to the API. Use anonymised or synthetic documents for testing.
 - AI-assisted output. Results require auditor review before reliance.
 

@@ -15,17 +15,25 @@ Outputs: cuec_matches.md, cuec_matches.csv, gap_findings.json, report.html
 
 import argparse
 import csv
+import hashlib
 import json
-import logging
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
 import anthropic
+from loguru import logger
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
-logger = logging.getLogger(__name__)
+# Stderr sink only at startup; file sink is added in main() once output_dir is known.
+logger.remove()
+logger.add(
+    sys.stderr,
+    level="INFO",
+    format="<green>{time:HH:mm:ss}</green> | <level>{level: <8}</level> | {message}",
+    colorize=True,
+)
 
 SYSTEM_PROMPT_PATH = Path(__file__).parent / "prompts" / "cuec-crosscheck.md"
 MODEL = "claude-sonnet-4-6"
@@ -90,9 +98,61 @@ def _extract_json_block(text: str, start_marker: str) -> Optional[list]:
     return None
 
 
+def _count_cuecs_in_vendor_report(vendor_text: str) -> list[str]:
+    """Pre-quality check: ask Claude to list every CUEC ID present in the vendor report.
+
+    Returns a list of CUEC IDs so the caller can verify completeness after the crosscheck.
+    Uses a focused, low-token call independent of the main crosscheck prompt.
+    """
+    client = anthropic.Anthropic()
+    user_content = (
+        "You are an audit assistant performing a completeness check.\n"
+        "Read the vendor assurance report below and list every Complementary User Entity "
+        "Control (CUEC) you can find. CUECs appear under headings such as "
+        "'Complementary User Entity Controls', 'User Control Considerations', or embedded "
+        "within individual control activities.\n\n"
+        "Return ONLY a JSON array of CUEC IDs, e.g.: [\"UEC-01\", \"UEC-02\"]\n"
+        "If the document uses no explicit IDs, assign sequential IDs (UEC-01, UEC-02, ...).\n"
+        "Do not include any other text.\n\n"
+        f"Vendor assurance report:\n{vendor_text}"
+    )
+
+    logger.info("Pre-quality check: scanning vendor report for CUEC inventory...")
+    t0 = time.perf_counter()
+    message = client.messages.create(
+        model=MODEL,
+        max_tokens=1024,
+        messages=[{"role": "user", "content": user_content}],
+    )
+    elapsed = time.perf_counter() - t0
+
+    raw = message.content[0].text.strip()
+    logger.debug("Pre-check raw response:\n{}", raw)
+    logger.info(
+        "Pre-check API call | message_id={} | stop_reason={} | elapsed={:.1f}s"
+        " | input_tokens={} | output_tokens={}",
+        message.id,
+        message.stop_reason,
+        elapsed,
+        message.usage.input_tokens,
+        message.usage.output_tokens,
+    )
+
+    cuec_ids: list[str] = _extract_json_block(raw, "") or []
+    if not cuec_ids:
+        logger.warning("Pre-check: could not parse CUEC ID list from response — completeness check will be skipped")
+    else:
+        logger.info("Pre-check: found {} CUECs in vendor report: {}", len(cuec_ids), cuec_ids)
+
+    return cuec_ids
+
+
 def run_crosscheck(vendor_text: str, org_text: str) -> tuple[list, list]:
     """Call Claude to match CUECs. Returns (matches, gap_findings)."""
     system = _read_system_prompt()
+    prompt_sha256 = hashlib.sha256(system.encode()).hexdigest()[:12]
+    logger.info("System prompt SHA-256 (12-char prefix): {}", prompt_sha256)
+
     client = anthropic.Anthropic()
 
     user_content = (
@@ -110,19 +170,47 @@ def run_crosscheck(vendor_text: str, org_text: str) -> tuple[list, list]:
         "Use these exact labels on their own lines before each array."
     )
 
-    logger.info("Calling Claude to match CUECs...")
+    logger.info("Crosscheck: calling Claude (model={}, max_tokens={})...", MODEL, MAX_TOKENS)
+    t0 = time.perf_counter()
     message = client.messages.create(
         model=MODEL,
         max_tokens=MAX_TOKENS,
         system=system,
         messages=[{"role": "user", "content": user_content}],
     )
+    elapsed = time.perf_counter() - t0
+
+    logger.info(
+        "Crosscheck API call | message_id={} | stop_reason={} | elapsed={:.1f}s"
+        " | input_tokens={} | output_tokens={}",
+        message.id,
+        message.stop_reason,
+        elapsed,
+        message.usage.input_tokens,
+        message.usage.output_tokens,
+    )
+    if message.stop_reason == "max_tokens":
+        logger.warning(
+            "Response was cut off at max_tokens={} — output may be incomplete. "
+            "Consider increasing MAX_TOKENS.",
+            MAX_TOKENS,
+        )
 
     raw = message.content[0].text
-    logger.info("Parsing Claude response...")
+
+    # Everything Claude wrote before the CUEC_MATCHES label is its chain-of-thought reasoning.
+    cot_end = raw.find("CUEC_MATCHES")
+    if cot_end > 0:
+        logger.debug("Claude CoT reasoning:\n{}", raw[:cot_end].strip())
+    logger.debug("Claude full raw response:\n{}", raw)
 
     matches = _extract_json_block(raw, "CUEC_MATCHES") or []
     gap_findings = _extract_json_block(raw, "GAP_FINDINGS") or []
+
+    if not matches:
+        logger.warning("Parsing produced 0 CUEC matches — check raw response in debug log")
+    if not gap_findings:
+        logger.debug("No gap findings parsed (may be expected if all CUECs matched)")
 
     # Re-number gap finding IDs sequentially if Claude used inconsistent numbering
     for i, finding in enumerate(gap_findings, start=1):
@@ -130,6 +218,21 @@ def run_crosscheck(vendor_text: str, org_text: str) -> tuple[list, list]:
         finding.setdefault("ai_assisted", True)
         finding.setdefault("status", "Open")
 
+    # Log each individual match decision for audit trail
+    for m in matches:
+        logger.debug(
+            "Match decision | {} | status={} | org_ref={} | rationale={}",
+            m.get("cuec_id"),
+            m.get("match_status"),
+            m.get("org_control_ref") or "—",
+            m.get("rationale"),
+        )
+
+    logger.info(
+        "Parsed {} CUEC matches ({} gap findings)",
+        len(matches),
+        len(gap_findings),
+    )
     return matches, gap_findings
 
 
@@ -153,7 +256,7 @@ def write_markdown_table(matches: list, output_path: Path) -> None:
         lines.append("| " + " | ".join(row) + " |")
 
     output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    logger.info("Markdown table written to %s", output_path)
+    logger.info("Markdown table written to {}", output_path)
 
 
 def write_csv(matches: list, output_path: Path) -> None:
@@ -165,7 +268,7 @@ def write_csv(matches: list, output_path: Path) -> None:
         writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(matches)
-    logger.info("CSV written to %s", output_path)
+    logger.info("CSV written to {}", output_path)
 
 
 def write_gap_findings(gap_findings: list, output_path: Path) -> None:
@@ -173,7 +276,7 @@ def write_gap_findings(gap_findings: list, output_path: Path) -> None:
         json.dumps(gap_findings, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
-    logger.info("Gap findings JSON written to %s", output_path)
+    logger.info("Gap findings JSON written to {}", output_path)
 
 
 def _compute_rag(matches: list) -> str:
@@ -356,7 +459,7 @@ def write_html_report(
 </html>"""
 
     output_path.write_text(html, encoding="utf-8")
-    logger.info("HTML report written to %s", output_path)
+    logger.info("HTML report written to {}", output_path)
 
 
 def print_summary(matches: list, gap_findings: list) -> None:
@@ -395,10 +498,10 @@ def main() -> None:
     args = parser.parse_args()
 
     if not args.vendor_report.exists():
-        logger.error("Vendor report not found: %s", args.vendor_report)
+        logger.error("Vendor report not found: {}", args.vendor_report)
         sys.exit(1)
     if not args.org_report.exists():
-        logger.error("Organizational report not found: %s", args.org_report)
+        logger.error("Organizational report not found: {}", args.org_report)
         sys.exit(1)
     if not os.environ.get("ANTHROPIC_API_KEY"):
         logger.error("ANTHROPIC_API_KEY environment variable is not set")
@@ -406,13 +509,68 @@ def main() -> None:
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    logger.info("Reading vendor report: %s", args.vendor_report)
+    # File sink: DEBUG level so CoT reasoning and match decisions are captured on disk.
+    log_path = args.output_dir / "cuec_crosscheck.log"
+    logger.add(
+        log_path,
+        level="DEBUG",
+        format="{time:YYYY-MM-DD HH:mm:ss.SSS} | {level: <8} | {message}",
+        encoding="utf-8",
+        rotation="10 MB",
+    )
+
+    # Log input document provenance for audit trail.
+    vendor_path = args.vendor_report.resolve()
+    org_path = args.org_report.resolve()
+    logger.info(
+        "Input | vendor_report={} | size={} bytes",
+        vendor_path,
+        vendor_path.stat().st_size,
+    )
+    logger.info(
+        "Input | org_report={} | size={} bytes",
+        org_path,
+        org_path.stat().st_size,
+    )
+    logger.info("Output directory: {}", args.output_dir.resolve())
+
+    logger.info("Reading vendor report: {}", args.vendor_report)
     vendor_text = _extract_text_from_file(args.vendor_report)
 
-    logger.info("Reading organizational report: %s", args.org_report)
+    logger.info("Reading organizational report: {}", args.org_report)
     org_text = _extract_text_from_file(args.org_report)
 
+    # --- Pre-quality check: establish expected CUEC count before crosscheck ---
+    expected_ids = _count_cuecs_in_vendor_report(vendor_text)
+    expected_count = len(expected_ids)
+
+    # --- Main crosscheck ---
     matches, gap_findings = run_crosscheck(vendor_text, org_text)
+
+    # --- Completeness check: every CUEC from the pre-check must appear in the output ---
+    actual_ids = [m.get("cuec_id", "") for m in matches]
+    actual_count = len(actual_ids)
+
+    if not expected_ids:
+        logger.warning("Completeness check SKIPPED — pre-check returned no CUEC IDs")
+    elif actual_count == expected_count and set(actual_ids) == set(expected_ids):
+        logger.info(
+            "Completeness check PASSED: {}/{} CUECs accounted for in output",
+            actual_count,
+            expected_count,
+        )
+    else:
+        missing = sorted(set(expected_ids) - set(actual_ids))
+        extra = sorted(set(actual_ids) - set(expected_ids))
+        logger.error(
+            "Completeness check FAILED: expected {} CUECs, output contains {}",
+            expected_count,
+            actual_count,
+        )
+        if missing:
+            logger.error("CUECs present in vendor report but missing from output: {}", missing)
+        if extra:
+            logger.warning("CUECs in output not found in pre-check inventory: {}", extra)
 
     write_markdown_table(matches, args.output_dir / "cuec_matches.md")
     write_csv(matches, args.output_dir / "cuec_matches.csv")
@@ -425,10 +583,11 @@ def main() -> None:
 
     print_summary(matches, gap_findings)
     print(f"Outputs written to: {args.output_dir}/")
-    print("  report.html        — RAG status report (open in browser)")
-    print("  cuec_matches.md    — Markdown table for review")
-    print("  cuec_matches.csv   — CSV for import into Google Sheets / Excel")
-    print("  gap_findings.json  — Gap findings conforming to SAAF finding schema")
+    print("  report.html           — RAG status report (open in browser)")
+    print("  cuec_matches.md       — Markdown table for review")
+    print("  cuec_matches.csv      — CSV for import into Google Sheets / Excel")
+    print("  gap_findings.json     — Gap findings conforming to SAAF finding schema")
+    print(f"  cuec_crosscheck.log   — Full audit log incl. CoT reasoning (DEBUG)")
 
 
 if __name__ == "__main__":
