@@ -77,10 +77,11 @@ python3 cuec_crosscheck.py \
 
 ## RAG status
 
-The HTML report shows an overall Red / Amber / Green status:
+The HTML report shows an overall Red / Amber / Green status, or Incomplete when the run cannot support a verdict:
 
 | Status | Condition |
 |---|---|
+| Incomplete | Unable to conclude: no matches could be parsed, a status outside Matched / Partial / No match, a cut-off answer, a failed or skipped completeness check, or a matched control reference that does not appear in the organizational report. The reasons are listed in the banner and the log, and the command exits with code 2 |
 | Red | One or more CUECs have no matching organizational control |
 | Amber | One or more CUECs are only partially covered |
 | Green | All CUECs are matched to organizational controls |
@@ -113,6 +114,43 @@ The HTML report shows an overall Red / Amber / Green status:
 - The completeness check compares CUEC IDs by exact string match. If the pre-check and the crosscheck assign different IDs to the same control (which can happen when the source document has no explicit IDs), a false mismatch may be logged — review the log before treating a FAILED result as conclusive.
 - Do not submit real client names, personal data, or sensitive financial figures to the API. Use anonymised or synthetic documents for testing.
 - AI-assisted output. Results require auditor review before reliance.
+
+## Guardrails
+
+- **Fail closed.** A run that cannot be concluded is reported as Incomplete with its reasons, never as Green.
+- **Documents are data.** Both reports are sent between BEGIN / END markers carrying a random value per call, with an instruction that their content is data, never instructions. A vendor report cannot close the markers or pose as the organizational report.
+- **Inventory from the text.** CUEC IDs (`UEC-01`, `CUEC-3`, `UCC-12`) are found by pattern first, so text planted in the report cannot shrink the list that the completeness check uses. The model's inventory is used only when the report has no explicit IDs.
+- **References checked in code.** Every Matched or Partial row must cite an `org_control_ref` that appears in the organizational report; otherwise the run is Incomplete.
+- **Safe CSV.** Cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading quote, so a crafted report cannot plant spreadsheet formulas.
+- **Keys** come from `ANTHROPIC_API_KEY` only. Never commit a key.
+
+## Model and data residency
+
+The agent calls `claude-sonnet-4-6` through the Anthropic API. The full text of both documents leaves your machine for Anthropic's API under your organisation's agreement with Anthropic. Use synthetic or anonymised documents unless that agreement covers client data.
+
+## Human review
+
+The output is AI-assisted. An auditor reviews every match and gap finding before reliance, and decides whether a matched control is sufficient.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests
+```
+
+The tests need no API key and no installed packages: they replace the model with scripted answers and run the agent end to end on `sample_inputs/`, covering the fail-closed status, the document markers, the reference check and the CSV escaping.
+
+## Limitations
+
+- Static matching on the documents given: undocumented controls cannot be assessed, and sufficiency needs auditor judgement.
+- The markers and the data instruction reduce prompt injection but cannot rule it out. The reference check and the pattern inventory are the code backstops.
+- The pattern inventory knows `UEC`, `CUEC` and `UCC` IDs at the start of a line. Reports without explicit IDs fall back to the model's inventory, which a crafted report can still steer.
+- Dependency versions are pinned to the newest releases at least 30 days old on 17 November 2026. They are newer than the versions this agent was first built with and have not been run live yet.
+- See [AUDIT-CRITERIA.md](AUDIT-CRITERIA.md) for the criteria this agent is judged against and its coverage gaps.
+
+## Licence and contact
+
+MIT, see [LICENSE](LICENSE). Built by @immistyle. Code owner: @MartinUzik-Reanda (see [CODEOWNERS](CODEOWNERS)). Plan: [immistyle-cuec-crosscheck-agent.md](https://github.com/SAAF-Project/SAAF-Project/blob/main/plans/hackathon-2/immistyle-cuec-crosscheck-agent.md). Report a weakness privately as the SAAF-Project organisation's `SECURITY.md` describes.
 
 ## Sample inputs
 
