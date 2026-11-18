@@ -118,9 +118,21 @@ def main(argv=None) -> int:
     else:
         runner, model = adapter.SyntheticModel(), "synthetic-dry-run"
 
+    # SAAF_AUDIT_KEY keys the evidence chain (HMAC-SHA256), so only its holder can rebuild it.
+    evidence = engine["evidence"]
+    if not hasattr(evidence, "key_from_env"):
+        print("Not started: this engine has no keyed evidence chain; update the SAAF-Project checkout (#157).")
+        return 2
+    try:
+        evidence_key = evidence.key_from_env()
+    except ValueError as exc:
+        print(f"Not started: {exc}.")
+        return 2
+    if evidence_key is None:
+        print(f"Note: {evidence.KEY_ENV} is not set, so the evidence chain is unkeyed; pin its final hash.")
     out = args.out or RUNS / f"cuec-{args.method}-{datetime.now():%Y%m%d-%H%M%S}"
     out.mkdir(parents=True, exist_ok=False)
-    log = engine["evidence"].EvidenceLog(out / "evidence.jsonl")
+    log = evidence.EvidenceLog(out / "evidence.jsonl", key=evidence_key)
     commit = _git_value(adapter.ROOT, "commit")
     log.append({"event": "run_start", "agent": "CUEC_Crosscheck", "commit": commit,
                 "remote": _git_value(adapter.ROOT, "remote"),
@@ -163,8 +175,7 @@ def main(argv=None) -> int:
               f"Each cell is the segment's share of the pass rate of that criterion on that case "
               f"(criteria: AUDIT-CRITERIA.md).\n\n{engine['cli']._table(game, attribution, stderr)}\n\n"
               f"Efficiency gap: {', '.join(f'{k} {v:+.2f}' for k, v in gap.items())}.\n\n"
-              f"Final evidence hash: `{last['record_hash']}`. Copy it somewhere the run cannot change "
-              f"(the pull request) to pin it.\n\n"
+              f"Final evidence hash: `{last['record_hash']}` ({engine['cli'].chain_note(log.chain)}).\n\n"
               f"These shares are for human review. They describe this prompt, model and synthetic cases "
               f"only, and are not an audit conclusion.\n")
     (out / "report.md").write_text(report, encoding="utf-8")
@@ -172,7 +183,7 @@ def main(argv=None) -> int:
         {"method": args.method, "model": model, "attribution": attribution, "stderr": stderr}, indent=2),
         encoding="utf-8")
     print(report)
-    ok, line, reason = engine["evidence"].verify(out / "evidence.jsonl")
+    ok, line, reason = evidence.verify(out / "evidence.jsonl", key=evidence_key)
     print(f"evidence: {out / 'evidence.jsonl'}  chain {'intact' if ok else f'BROKEN at line {line}'} ({reason})")
     return 0 if ok and not experiment.failed_calls else 1
 

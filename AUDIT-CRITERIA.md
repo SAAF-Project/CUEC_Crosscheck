@@ -88,7 +88,7 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 
 - No live run has been made with the hardened code or the pinned dependency versions; the tests use scripted model answers.
 - CO-4.1, CO-4.2, CO-5.1, CO-5.2 and CO-6.2 describe existing behaviour without a test.
-- The prompt attribution evidence (`evidence.jsonl`, engine in SAAF-Project pull request #157) is a SHA-256 chain without a key, so anyone who can edit the file can rebuild the whole chain (SAAF Guard rule SG07, build rule 8). The report says to pin the final hash outside the run; a keyed chain (HMAC, key from the environment) is proposed for #157.
+- The prompt attribution evidence (`evidence.jsonl`) is keyed with HMAC-SHA256 only when `SAAF_AUDIT_KEY` is set (SAAF Guard rule SG07, build rule 8; engine in SAAF-Project pull request #157). Without the key anyone who can edit the file can rebuild the chain, so the report says to pin the final hash. Where the key is kept is not decided yet.
 - The [llm] criteria have checks in `llm_checks.yaml` but no judged run. The prompt attribution cases add a synthetic answer key and a planted-instruction fixture that score CO-2.4, CO-2.5 and CO-3.3 in code on synthetic cases; there are still no fixtures for embedded CUECs, keyword-only matches or HTML markup.
 - No labelled CUEC-to-control set, so the false-Matched rate (the most dangerous error) and the false-No-match rate are unmeasured.
 - Prompt attribution (`attribution/`, engine in SAAF-Project pull request #157) is wired up and tested offline, and a dry run with the stand-in model works, but no live run has been made: it is not yet known which segments of `prompts/cuec-crosscheck.md` carry CO-2.2, CO-2.4, CO-2.5 and CO-3.3, so which of them are soft controls.
