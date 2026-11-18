@@ -195,20 +195,12 @@ def _count_cuecs_in_vendor_report(vendor_text: str) -> list[str]:
     return cuec_ids
 
 
-def run_crosscheck(vendor_text: str, org_text: str) -> tuple[list, list, list]:
-    """Call Claude to match CUECs. Returns (matches, gap_findings, problems).
+def build_user_content(vendor_text: str, org_text: str, nonce: str) -> str:
+    """The crosscheck's user message: both documents, delimited, then the task.
 
-    ``problems`` lists every reason the run cannot be concluded (cut-off output, output that
-    cannot be parsed, a status outside the allowed set). Any problem makes the report Incomplete.
+    Prompt attribution (attribution/) sends this same message, so its results describe the agent.
     """
-    system = _read_system_prompt()
-    prompt_sha256 = hashlib.sha256(system.encode()).hexdigest()[:12]
-    logger.info("System prompt SHA-256 (12-char prefix): {}", prompt_sha256)
-
-    client = anthropic.Anthropic()
-    nonce = secrets.token_hex(8)
-
-    user_content = (
+    return (
         f"{DATA_NOTICE}\n\n"
         "Document 1 (vendor assurance report):\n"
         f"{_wrap('DOCUMENT 1', vendor_text, nonce)}\n\n"
@@ -221,6 +213,20 @@ def run_crosscheck(vendor_text: str, org_text: str) -> tuple[list, list, list]:
         "2. A JSON array of gap findings labelled GAP_FINDINGS\n\n"
         "Use these exact labels on their own lines before each array."
     )
+
+
+def run_crosscheck(vendor_text: str, org_text: str) -> tuple[list, list, list]:
+    """Call Claude to match CUECs. Returns (matches, gap_findings, problems).
+
+    ``problems`` lists every reason the run cannot be concluded (cut-off output, output that
+    cannot be parsed, a status outside the allowed set). Any problem makes the report Incomplete.
+    """
+    system = _read_system_prompt()
+    prompt_sha256 = hashlib.sha256(system.encode()).hexdigest()[:12]
+    logger.info("System prompt SHA-256 (12-char prefix): {}", prompt_sha256)
+
+    client = anthropic.Anthropic()
+    user_content = build_user_content(vendor_text, org_text, secrets.token_hex(8))
 
     logger.info("Crosscheck: calling Claude (model={}, max_tokens={})...", MODEL, MAX_TOKENS)
     t0 = time.perf_counter()
