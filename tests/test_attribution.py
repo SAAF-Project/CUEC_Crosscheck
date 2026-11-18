@@ -75,7 +75,7 @@ class Cases(unittest.TestCase):
                               Segment("sep", "---", 2)]
         segs = adapter.segments(split)
         self.assertEqual([s.name for s in segs if not s.fixed], ["rule"])
-        self.assertEqual(adapter.system_prompt(), adapter.agent._read_system_prompt())
+        self.assertEqual(adapter.system_prompt(), adapter.agent.build_system_prompt())
 
 
 class Scoring(unittest.TestCase):

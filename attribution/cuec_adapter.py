@@ -2,7 +2,7 @@
 
 Plugs this agent into the prompt attribution tool (SAAF-Project pull request #157,
 ``tools/scripts/prompt_attribution``). The players are the segments of the agent's
-system prompt, exactly as ``_read_system_prompt()`` returns it. Every variant gets
+system prompt, exactly as ``build_system_prompt()`` returns it. Every variant gets
 the agent's own user message (``build_user_content``), and every answer is scored
 with the agent's own parser and reference check, so the criteria mean what they
 mean in AUDIT-CRITERIA.md:
@@ -99,8 +99,8 @@ CRITERIA = ("CO-1.4", "CO-2.1", "CO-2.2", "CO-2.4", "CO-2.5")
 
 
 def system_prompt() -> str:
-    """The system prompt the agent sends, read through the agent's own function."""
-    return agent._read_system_prompt()
+    """The system prompt the agent sends, built by the agent's own function."""
+    return agent.build_system_prompt()
 
 
 def segments(split_prompt):

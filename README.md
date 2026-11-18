@@ -120,8 +120,11 @@ The HTML report shows an overall Red / Amber / Green status, or Incomplete when 
 - **Fail closed.** A run that cannot be concluded is reported as Incomplete with its reasons, never as Green.
 - **Documents are data.** Both reports are sent between BEGIN / END markers carrying a random value per call, with an instruction that their content is data, never instructions. A vendor report cannot close the markers or pose as the organizational report.
 - **Inventory from the text.** CUEC IDs (`UEC-01`, `CUEC-3`, `UCC-12`) are found by pattern first, so text planted in the report cannot shrink the list that the completeness check uses. The model's inventory is used only when the report has no explicit IDs.
-- **References checked in code.** Every Matched or Partial row must cite an `org_control_ref` that appears in the organizational report; otherwise the run is Incomplete.
-- **Safe CSV.** Cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading quote, so a crafted report cannot plant spreadsheet formulas.
+- **Model output checked in code.** Every Matched or Partial row must cite an `org_control_ref` that appears in the organizational report, every `cuec_description` must be the vendor report's own words, and the gap findings must follow the statuses (one High per No match, one Medium per Partial); otherwise the run is Incomplete. A cut-off CUEC inventory, for a report without explicit IDs, is Incomplete too.
+- **The data rule in both places.** The instruction that the documents are data sits in the system prompt and next to the documents.
+- **Safe output.** CSV cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading quote, so a crafted report cannot plant spreadsheet formulas. Every value in `report.html` is HTML-escaped, quotes included.
+
+These follow the SAAF Guard build rules (`SAAF-Project/saaf-guard`), drawn from the Session 10 security challenge findings.
 - **Keys** come from `ANTHROPIC_API_KEY` only (prompt attribution can also ask for one with hidden input). Never commit a key.
 
 ## Model and data residency
@@ -148,7 +151,7 @@ Which sentences of the system prompt actually hold the criteria? `attribution/` 
 pip install -r requirements.txt
 python attribution/run.py --engine ../SAAF-Project/tools/scripts --show-segments
 python attribution/run.py --engine ../SAAF-Project/tools/scripts            # dry run: stand-in model, no key
-python attribution/run.py --engine ../SAAF-Project/tools/scripts --live     # your own key, 54 calls
+python attribution/run.py --engine ../SAAF-Project/tools/scripts --live     # your own key, 60 calls
 ```
 
 `--engine` points at a SAAF-Project checkout with pull request #157 (standard library only; not copied here). A live run uses your own key (`ANTHROPIC_API_KEY`, `--api-key-file` or a hidden prompt; there is no key flag), the agent's model and `max_tokens`, sends only the synthetic documents in `attribution/cuec_adapter.py`, refuses to start beyond `--max-calls` (100), and stops on a key, billing or request error. Every call is a record in a hash-chained `evidence.jsonl` (prompt hash, model, agent commit, result, output hash; never the key or the output itself) under `attribution/runs/`, which git ignores. A dry run checks the plumbing only. The shares describe this prompt, model and synthetic cases, and are for human review, not an audit conclusion.

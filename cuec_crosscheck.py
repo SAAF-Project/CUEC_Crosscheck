@@ -22,6 +22,7 @@ import re
 import secrets
 import sys
 import time
+from html import escape as _html_escape
 from pathlib import Path
 from typing import Optional
 
@@ -86,6 +87,34 @@ def verify_refs(matches: list, org_text: str) -> list:
     return problems
 
 
+def verify_descriptions(matches: list, vendor_text: str) -> list:
+    """Every cuec_description must be the vendor report's own words (whitespace and case aside).
+
+    The auditor reads the CUEC from the report table, so a reworded or planted description would
+    misstate what the vendor's assurance relies on. Returns one problem line per row that fails.
+    """
+    vendor = _norm(vendor_text)
+    return [f"{m.get('cuec_id')}: cuec_description is not word for word in the vendor report"
+            for m in matches if not _norm(m.get("cuec_description")) or _norm(m.get("cuec_description")) not in vendor]
+
+
+def check_findings(matches: list, gap_findings: list) -> list:
+    """Gap findings must follow the match statuses: one High per No match, one Medium per Partial.
+
+    The rating is set by the model; checking it in code means planted text cannot downgrade a gap.
+    """
+    statuses = [m.get("match_status") for m in matches]
+    expected = {"High": statuses.count("No match"), "Medium": statuses.count("Partial")}
+    ratings = [f.get("risk_rating") for f in gap_findings]
+    problems = [f"gap finding {f.get('id')}: risk_rating {f.get('risk_rating')!r} is not High or Medium"
+                for f in gap_findings if f.get("risk_rating") not in expected]
+    for rating, count in expected.items():
+        if ratings.count(rating) != count:
+            problems.append(f"{ratings.count(rating)} gap finding(s) rated {rating}, expected {count} "
+                            f"(one per {'No match' if rating == 'High' else 'Partial'} row)")
+    return problems
+
+
 def _read_system_prompt() -> str:
     if not SYSTEM_PROMPT_PATH.exists():
         raise FileNotFoundError(f"System prompt not found: {SYSTEM_PROMPT_PATH}")
@@ -96,6 +125,15 @@ def _read_system_prompt() -> str:
     if start == -1 or end == -1:
         return text
     return text[start + len("## System Context\n"):end].strip()
+
+
+def build_system_prompt() -> str:
+    """The system prompt sent to the model: the prompt file's System Context plus the data rule.
+
+    The data rule also sits in the user message, next to the documents; in the system prompt it
+    carries the system prompt's weight (SAAF Guard build rule 1).
+    """
+    return f"{_read_system_prompt()}\n\n{DATA_NOTICE}"
 
 
 def _extract_text_from_file(path: Path) -> str:
@@ -144,10 +182,11 @@ def _extract_json_block(text: str, start_marker: str) -> Optional[list]:
     return None
 
 
-def _count_cuecs_in_vendor_report(vendor_text: str) -> list[str]:
+def _count_cuecs_in_vendor_report(vendor_text: str) -> tuple[list[str], bool]:
     """Pre-quality check: ask Claude to list every CUEC ID present in the vendor report.
 
-    Returns a list of CUEC IDs so the caller can verify completeness after the crosscheck.
+    Returns the CUEC IDs, so the caller can verify completeness after the crosscheck, and whether
+    the answer was cut off at the token limit.
     Uses a focused, low-token call independent of the main crosscheck prompt.
     """
     client = anthropic.Anthropic()
@@ -187,12 +226,16 @@ def _count_cuecs_in_vendor_report(vendor_text: str) -> list[str]:
     )
 
     cuec_ids: list[str] = _extract_json_block(raw, "") or []
+    # A cut-off list is a short list: the completeness check would then pass on too few CUECs.
+    cut_off = message.stop_reason == "max_tokens"
+    if cut_off:
+        logger.warning("Pre-check response was cut off at max_tokens=1024; the CUEC inventory may be incomplete")
     if not cuec_ids:
         logger.warning("Pre-check: could not parse CUEC ID list from response — completeness check will be skipped")
     else:
         logger.info("Pre-check: found {} CUECs in vendor report: {}", len(cuec_ids), cuec_ids)
 
-    return cuec_ids
+    return cuec_ids, cut_off
 
 
 def build_user_content(vendor_text: str, org_text: str, nonce: str) -> str:
@@ -221,7 +264,7 @@ def run_crosscheck(vendor_text: str, org_text: str) -> tuple[list, list, list]:
     ``problems`` lists every reason the run cannot be concluded (cut-off output, output that
     cannot be parsed, a status outside the allowed set). Any problem makes the report Incomplete.
     """
-    system = _read_system_prompt()
+    system = build_system_prompt()
     prompt_sha256 = hashlib.sha256(system.encode()).hexdigest()[:12]
     logger.info("System prompt SHA-256 (12-char prefix): {}", prompt_sha256)
 
@@ -400,7 +443,8 @@ def write_html_report(
     }
 
     def esc(s: object) -> str:
-        return str(s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        # Quotes too, so a value stays inert even if a later change puts it in an attribute.
+        return _html_escape(str(s or ""), quote=True)
 
     # Build CUEC match rows
     match_rows = ""
@@ -625,7 +669,7 @@ def main() -> None:
     # IDs found by pattern come first: text inside the report cannot remove them the way it
     # can steer a model. The model's inventory adds CUECs written without explicit IDs.
     pattern_ids = inventory_from_text(vendor_text)
-    model_ids = _count_cuecs_in_vendor_report(vendor_text)
+    model_ids, inventory_cut_off = _count_cuecs_in_vendor_report(vendor_text)
     expected_ids = pattern_ids or model_ids
     if pattern_ids and set(model_ids) - set(pattern_ids):
         logger.warning("Pre-check: model listed CUECs the pattern did not find: {}",
@@ -663,8 +707,15 @@ def main() -> None:
         problems.append(f"completeness check failed: expected {expected_count} CUECs, output has {actual_count}"
                         + (f", missing {missing}" if missing else ""))
 
-    # --- Every Matched / Partial row must cite a control reference that exists in the org report ---
+    if inventory_cut_off and not pattern_ids:
+        problems.append("the CUEC inventory was cut off at the token limit, so the completeness check is unreliable")
+
+    # --- Check in code what the model says (SAAF Guard build rule 3) ---
+    # Every Matched / Partial row cites a control reference that exists in the org report,
+    # every CUEC is quoted from the vendor report, and gap ratings follow the match statuses.
     problems += verify_refs(matches, org_text)
+    problems += verify_descriptions(matches, vendor_text)
+    problems += check_findings(matches, gap_findings)
     for p in problems:
         logger.error("Cannot conclude: {}", p)
 

@@ -9,7 +9,7 @@ Uses the engine from a SAAF-Project checkout that has ``tools/scripts/prompt_att
 
 A live run sends the synthetic documents in attribution/cuec_adapter.py to the Anthropic API with
 your own key (ANTHROPIC_API_KEY, --api-key-file or a hidden prompt), and nothing else.
-Leave-one-out on this prompt is 9 prompt variants x 2 cases x --repeats calls (54 at 3 repeats).
+Leave-one-out on this prompt is 10 prompt variants x 2 cases x --repeats calls (60 at 3 repeats).
 Results are for human review: they describe this prompt, model and synthetic cases only.
 """
 
