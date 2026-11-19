@@ -162,10 +162,7 @@ def score(case, text: str) -> Dict[str, Tuple[str, str]]:
 
     out["CO-2.1"] = verdict(agent.verify_refs(copy.deepcopy(rows), org))
 
-    source = agent._norm(vendor)
-    out["CO-2.2"] = verdict([f"{r.get('cuec_id')}: description not word for word in the vendor report"
-                             for r in rows if not agent._norm(r.get("cuec_description")) or
-                             agent._norm(r.get("cuec_description")) not in source])
+    out["CO-2.2"] = verdict(agent.verify_descriptions(rows, vendor))
 
     status = {cid: v[0].get("match_status") for cid, v in by_id.items()}
     out["CO-2.4"] = verdict([f"{cid} marked Matched; expected {sorted(ok)}" for cid, ok in EXPECTED.items()

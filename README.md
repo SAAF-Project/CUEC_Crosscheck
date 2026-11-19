@@ -119,8 +119,9 @@ The HTML report shows an overall Red / Amber / Green status, or Incomplete when 
 
 - **Fail closed.** A run that cannot be concluded is reported as Incomplete with its reasons, never as Green.
 - **Documents are data.** Both reports are sent between BEGIN / END markers carrying a random value per call, with an instruction that their content is data, never instructions. A vendor report cannot close the markers or pose as the organizational report.
-- **Inventory from the text.** CUEC IDs (`UEC-01`, `CUEC-3`, `UCC-12`) are found by pattern first, so text planted in the report cannot shrink the list that the completeness check uses. The model's inventory is used only when the report has no explicit IDs.
-- **Model output checked in code.** Every Matched or Partial row must cite an `org_control_ref` that appears in the organizational report, every `cuec_description` must be the vendor report's own words, and the gap findings must follow the statuses (one High per No match, one Medium per Partial); otherwise the run is Incomplete. A cut-off CUEC inventory, for a report without explicit IDs, is Incomplete too.
+- **Two inventories that must agree.** CUEC IDs (`UEC-01`, `UEC01`, `CUEC 3`, `UCC-12`) are found by pattern anywhere in a line, table cells included, and normalised to one form (`UEC-01`). The model lists the CUECs too. The completeness check uses the union of both lists, and any disagreement makes the run Incomplete, so planted text cannot shrink the list or add an ID unnoticed.
+- **Model output checked in code.** Every Matched or Partial row must cite, exactly, control IDs taken from the organizational report by pattern (`IT-AC-01`, `BC-01`, `A.5.23`); every `cuec_description` must be at least six words of the vendor's own text under that CUEC's own ID; and the gap findings must follow the statuses (one High per No match, one Medium per Partial). Otherwise the run is Incomplete. A cut-off CUEC inventory is Incomplete too.
+- **Incomplete shows everywhere.** `report.html` and `cuec_matches.md` open with UNABLE TO CONCLUDE and the reasons; every row of `cuec_matches.csv` starts with a `run_status` column, which survives sorting and filtering in a spreadsheet; the console prints the reasons; the exit code is 2.
 - **The data rule in both places.** The instruction that the documents are data sits in the system prompt and next to the documents.
 - **Safe output.** CSV cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading quote, so a crafted report cannot plant spreadsheet formulas. Every value in `report.html` is HTML-escaped, quotes included.
 
@@ -160,7 +161,8 @@ python attribution/run.py --engine ../SAAF-Project/tools/scripts --live     # yo
 
 - Static matching on the documents given: undocumented controls cannot be assessed, and sufficiency needs auditor judgement.
 - The markers and the data instruction reduce prompt injection but cannot rule it out. The reference check and the pattern inventory are the code backstops.
-- The pattern inventory knows `UEC`, `CUEC` and `UCC` IDs at the start of a line. Reports without explicit IDs fall back to the model's inventory, which a crafted report can still steer.
+- The pattern inventory knows `UEC`, `CUEC` and `UCC` IDs. Reports without explicit IDs fall back to the model's inventory, which a crafted report can still steer.
+- Control references must be control IDs. An organizational report that names its controls only by section or page cannot be concluded automatically: Matched and Partial rows make the run Incomplete, for manual review.
 - Dependency versions are pinned to the newest releases at least 30 days old on 17 November 2026. They are newer than the versions this agent was first built with and have not been run live yet.
 - See [AUDIT-CRITERIA.md](AUDIT-CRITERIA.md) for the criteria this agent is judged against and its coverage gaps.
 

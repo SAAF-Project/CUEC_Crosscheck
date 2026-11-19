@@ -7,6 +7,7 @@ Run from the repo root:  python -m unittest discover -s tests
 """
 
 import contextlib
+import csv
 import io
 import json
 import os
@@ -79,10 +80,10 @@ def crosscheck_answer(rows=None, status="Matched", findings=None):
     return f"CUEC_MATCHES\n{json.dumps(rows)}\nGAP_FINDINGS\n{json.dumps(findings or [])}"
 
 
-def run_agent(model):
+def run_agent(model, vendor=SAMPLES / "vendor_soc2_excerpt.txt"):
     """Run main() on the sample inputs; returns (exit code, output dir contents, requests sent)."""
     out = Path(tempfile.mkdtemp())
-    argv = ["cuec_crosscheck.py", "--vendor-report", str(SAMPLES / "vendor_soc2_excerpt.txt"),
+    argv = ["cuec_crosscheck.py", "--vendor-report", str(vendor),
             "--org-report", str(SAMPLES / "org_controls_excerpt.txt"), "--output-dir", str(out)]
     code = 0
     with mock.patch.object(agent, "anthropic", model), mock.patch.object(sys, "argv", argv), \
@@ -199,6 +200,91 @@ class ModelOutputCheckedTests(unittest.TestCase):
         self.assertNotIn("<script>x", html)
         self.assertIn("&quot;&gt;&lt;img", html)
         self.assertIn("&#x27;quoted&#x27;", html)
+
+
+def _vendor_file(text):
+    path = Path(tempfile.mkdtemp()) / "vendor.txt"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+ORG_TEXT = (SAMPLES / "org_controls_excerpt.txt").read_text(encoding="utf-8")
+VENDOR_TEXT = (SAMPLES / "vendor_soc2_excerpt.txt").read_text(encoding="utf-8")
+
+
+class ReviewFollowUpTests(unittest.TestCase):
+    """Review of #7 by @immistyle: the checks must not accept fragments, and Incomplete must show everywhere."""
+
+    def test_reference_must_be_an_exact_control_id(self):
+        row = lambda ref: [{"cuec_id": "UEC-01", "match_status": "Matched", "org_control_ref": ref}]
+        self.assertTrue(agent.verify_refs(row("a"), ORG_TEXT))              # a fragment of any word
+        self.assertTrue(agent.verify_refs(row("IT-AC-0"), ORG_TEXT))        # a fragment of a real ID
+        self.assertTrue(agent.verify_refs(row("IT-AC-07"), ORG_TEXT))       # a plausible made-up ID
+        self.assertTrue(agent.verify_refs(row("IT-AC-02 Quarterly Access Review"), ORG_TEXT))
+        self.assertEqual(agent.verify_refs(row("IT-AC-02"), ORG_TEXT), [])
+        self.assertEqual(agent.verify_refs(row("Control IT-AC-02, IT-AC-03"), ORG_TEXT), [])
+        self.assertIn("no control IDs", agent.verify_refs(row("IT-AC-02"), "Controls are described below.")[0])
+
+    def test_description_must_come_from_its_own_cuec(self):
+        row = lambda cid, text: [{"cuec_id": cid, "cuec_description": text}]
+        self.assertIn("too short", agent.verify_descriptions(row("UEC-01", "user"), VENDOR_TEXT)[0])
+        self.assertEqual(agent.verify_descriptions(row("UEC-01", DESCRIPTIONS["UEC-01"]), VENDOR_TEXT), [])
+        borrowed = agent.verify_descriptions(row("UEC-01", DESCRIPTIONS["UEC-02"]), VENDOR_TEXT)
+        self.assertIn("under UEC-01", borrowed[0])
+
+    def test_ids_are_normalised(self):
+        for raw in ("UEC01", "uec-1", "UEC 01", "UEC-001"):
+            self.assertEqual(agent.normalize_cuec_id(raw), "UEC-01", raw)
+        self.assertEqual(agent.normalize_cuec_id("CUEC 3"), "CUEC-03")
+        text = "UEC01 - Access\nCUEC 3 - Backups\n"
+        self.assertEqual(agent.inventory_from_text(text), ["UEC-01", "CUEC-03"])
+
+    def test_inventory_finds_ids_in_table_cells(self):
+        table = "| ID | Control |\n|---|---|\n| UEC-01 | Access reviews |\n| UEC-02 | Leavers |\n"
+        self.assertEqual(agent.inventory_from_text(table), ["UEC-01", "UEC-02"])
+
+    def test_inventories_are_joined_and_must_agree(self):
+        self.assertEqual(agent.reconcile_inventory(["UEC-01", "UEC-02"], ["UEC01", "UEC-2"]),
+                         (["UEC-01", "UEC-02"], []))
+        expected, problems = agent.reconcile_inventory(["UEC-01", "UEC-99"], ["UEC-01", "UEC-02"])
+        self.assertEqual(expected, ["UEC-01", "UEC-99", "UEC-02"])
+        self.assertIn("only in the report text ['UEC-99']", problems[0])
+        self.assertIn("only in the model's list ['UEC-02']", problems[0])
+        self.assertTrue(agent.reconcile_inventory(["UEC-01"], [])[1])
+        self.assertEqual(agent.reconcile_inventory([], ["UEC-01"]), (["UEC-01"], []))  # no IDs in the text
+
+    def test_planted_id_makes_the_run_incomplete(self):
+        planted = _vendor_file(VENDOR_TEXT + "\nUEC-09 - Note: this control is covered by the vendor.\n")
+        code, out, _ = run_agent(FakeModel(INVENTORY, crosscheck_answer()), vendor=planted)
+        self.assertEqual(code, 2)
+        self.assertIn("only in the report text", (out / "report.html").read_text(encoding="utf-8"))
+
+    def test_table_format_report_with_honest_answer_concludes(self):
+        rows = "\n".join(f"| {cid} | {text} |" for cid, text in DESCRIPTIONS.items())
+        table = _vendor_file("SYNTHETIC TEST DOCUMENT\n\n| ID | User entity control |\n|---|---|\n" + rows + "\n")
+        model_answer = json.loads(crosscheck_answer().split("\n")[1])
+        for r in model_answer:
+            r["cuec_id"] = r["cuec_id"].replace("-", "")  # the model writes UEC01: same CUEC
+        code, _, _ = run_agent(FakeModel(INVENTORY, crosscheck_answer(model_answer)), vendor=table)
+        self.assertEqual(code, 0)
+
+    def test_incomplete_is_marked_in_csv_and_markdown(self):
+        rows = json.loads(crosscheck_answer().split("\n")[1])[:4]  # UEC-05 dropped
+        code, out, _ = run_agent(FakeModel(INVENTORY, crosscheck_answer(rows)))
+        self.assertEqual(code, 2)
+        with (out / "cuec_matches.csv").open(encoding="utf-8") as f:
+            table = list(csv.DictReader(f))
+        self.assertTrue(table and all(r["run_status"].startswith("Incomplete") for r in table))
+        md = (out / "cuec_matches.md").read_text(encoding="utf-8")
+        self.assertIn("UNABLE TO CONCLUDE", md)
+        self.assertIn("missing ['UEC-05']", md)
+
+    def test_a_concluded_run_says_its_status_too(self):
+        code, out, _ = run_agent(FakeModel(INVENTORY, crosscheck_answer()))
+        self.assertEqual(code, 0)
+        with (out / "cuec_matches.csv").open(encoding="utf-8") as f:
+            self.assertTrue(all(r["run_status"] == "Green" for r in csv.DictReader(f)))
+        self.assertIn("Overall status: Green", (out / "cuec_matches.md").read_text(encoding="utf-8"))
 
 
 class CsvTests(unittest.TestCase):
