@@ -36,7 +36,7 @@ The console shows INFO-level progress. The log file captures everything at DEBUG
 
 ## Supported input formats
 
-PDF, DOCX, TXT
+PDF, DOCX, TXT. From a DOCX, both the paragraphs and the tables are read (control matrices often sit in Word tables). A scanned PDF has no text to read: the run stops before calling the model and asks for OCR first.
 
 ## Setup
 

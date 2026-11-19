@@ -287,6 +287,43 @@ class ReviewFollowUpTests(unittest.TestCase):
         self.assertIn("Overall status: Green", (out / "cuec_matches.md").read_text(encoding="utf-8"))
 
 
+class SecondReviewTests(unittest.TestCase):
+    """Further gaps found when re-reviewing #7."""
+
+    def test_no_match_with_a_reference_is_a_problem(self):
+        row = lambda ref: [{"cuec_id": "UEC-03", "match_status": "No match", "org_control_ref": ref}]
+        self.assertTrue(agent.verify_refs(row("BC-01"), ORG_TEXT))
+        for empty in (None, "", "null", "N/A", "—"):
+            self.assertEqual(agent.verify_refs(row(empty), ORG_TEXT), [], empty)
+
+    def test_document_without_text_stops_before_any_model_call(self):
+        model = FakeModel(INVENTORY, crosscheck_answer())
+        code, _, requests = run_agent(model, vendor=_vendor_file("   \n\n "))
+        self.assertEqual(code, 2)
+        self.assertEqual(requests, [])
+
+    def test_docx_tables_are_read(self):
+        cell = lambda t: types.SimpleNamespace(text=t)
+        table = types.SimpleNamespace(rows=[types.SimpleNamespace(cells=[cell("IT-AC-02"), cell("Quarterly\nreview")])])
+        doc = types.SimpleNamespace(paragraphs=[types.SimpleNamespace(text="Controls")], tables=[table])
+        path = Path(tempfile.mkdtemp()) / "org.docx"
+        path.write_bytes(b"")
+        with mock.patch.dict(sys.modules, {"docx": types.SimpleNamespace(Document=lambda p: doc)}):
+            text = agent._extract_text_from_file(path)
+        self.assertIn("| IT-AC-02 | Quarterly review |", text)
+        self.assertIn("IT-AC-02", agent.org_control_ids(text))
+
+    def test_markdown_cells_are_inert_and_robust(self):
+        out = Path(tempfile.mkdtemp()) / "m.md"
+        agent.write_markdown_table([{"cuec_id": 7, "cuec_description": "<img src=x onerror=alert(1)> a|b",
+                                     "match_status": "Matched", "org_control_ref": "X|Y", "rationale": None}],
+                                   out, "Green")
+        md = out.read_text(encoding="utf-8")
+        self.assertNotIn("<img", md)
+        self.assertIn("a\\|b", md)
+        self.assertIn("X\\|Y", md)
+
+
 class CsvTests(unittest.TestCase):
     """Security review #5, Low: no spreadsheet formulas from document or model text."""
 

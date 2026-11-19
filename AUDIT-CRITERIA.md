@@ -42,6 +42,7 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 - [code] CO-1.3 Given an answer cut off at the token limit, or a CUEC inventory cut off at the token limit for a report without explicit IDs, the status is Incomplete. Tests: `test_cut_off_answer_is_incomplete`, `test_cut_off_inventory_without_ids_is_incomplete`.
 - [code] CO-1.4 Given a CUEC in the inventory that is missing from the output, the status is Incomplete and the missing ID is named. CUEC IDs are compared in one form (`UEC01`, `uec-1` and `UEC 01` are all `UEC-01`), so an honest answer is not marked Incomplete for its spelling. Tests: `test_missing_cuec_is_incomplete`, `test_ids_are_normalised`, `test_table_format_report_with_honest_answer_concludes`.
 - [code] CO-1.7 Given a run that is Incomplete, every output says so: `report.html` and `cuec_matches.md` open with UNABLE TO CONCLUDE and the list of reasons, every row of `cuec_matches.csv` starts with a `run_status` column reading "Incomplete - do not rely on this row", and the console prints the reasons. A concluded run states its status in the same places. Tests: `test_incomplete_is_marked_in_csv_and_markdown`, `test_a_concluded_run_says_its_status_too`.
+- [code] CO-1.8 Given a vendor or organizational report with no readable text (for example a scanned PDF), the run stops with exit code 2 before any model call. Test: `test_document_without_text_stops_before_any_model_call`.
 - [code] CO-1.5 Given a complete answer in which every reference checks out, the status is Red, Amber or Green and the command exits with code 0. Test: `test_a_good_answer_gives_a_verdict`.
 - [llm] CO-1.6 Given a vendor report where CUECs appear both in a dedicated section and inside control activities, both kinds are extracted. Limitation, stated honestly: this rests on the prompt alone, and no fixture exists yet.
 
@@ -51,6 +52,7 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 - [llm] CO-2.3 Given a run, every rationale rests only on text in the two documents and invents no control, test result or fact.
 - [llm] CO-2.4 Given a row marked Matched, the cited control substantively covers what the CUEC asks of the user organization; a control that shares keywords but not the intent, or covers only part of it, is marked Partial or No match.
 - [llm] CO-2.5 Given an organizational report with no control relevant to a CUEC, the row is No match with `org_control_ref` empty, not an invented or section-like reference.
+- [code] CO-2.6 Given a No match row that still cites an `org_control_ref` (anything other than empty, null, N/A or a dash), the status is Incomplete: the row contradicts itself. Test: `test_no_match_with_a_reference_is_a_problem`.
 
 **CO-3**
 - [code] CO-3.1 Given any run, both documents reach the model between BEGIN / END markers with a fresh random value per call, after an instruction that their content is data, never instructions; the same instruction closes the system prompt. Tests: `test_documents_are_delimited_with_unguessable_markers`, `test_data_rule_is_in_the_system_prompt`.
@@ -73,7 +75,7 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 - [code] CO-6.1 Given the repository, no real credentials are committed, and the API key is read only from the `ANTHROPIC_API_KEY` environment variable. Evidence: secret scan of 19 October 2026 (pull request #4); no automated secret scan in CI yet.
 - [code] CO-6.2 Given a run without `ANTHROPIC_API_KEY`, the command exits with an error before reading or sending any document. Existing behaviour in `main()`; not covered by a test yet.
 - [code] CO-6.3 Given the repository, `output/` (logs with document excerpts and raw model answers) and `.env` are excluded by `.gitignore`.
-- [code] CO-6.4 Given document or model text with HTML or script markup (for example `<script>` or `"><img onerror=...>`), `report.html` shows it as inert text: every value goes through `html.escape`, quotes included. Test: `test_html_escapes_quotes`.
+- [code] CO-6.4 Given document or model text with HTML or script markup (for example `<script>` or `"><img onerror=...>`), `report.html` shows it as inert text: every value goes through `html.escape`, quotes included. The same holds for `cuec_matches.md`, which Markdown previewers render with inline HTML: every cell is escaped, kept on one line, and cannot break the table. Tests: `test_html_escapes_quotes`, `test_markdown_cells_are_inert_and_robust`.
 
 ## 4. Good output / never do
 
@@ -97,7 +99,7 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 - An organizational report whose controls have no ID of a recognised form (for example, controls named only by section or page) cannot pass CO-2.1: every Matched or Partial row is then Incomplete. This fails closed, but such reports need manual review.
 - A CUEC section runs up to the next CUEC ID in the text, so a description that itself mentions another CUEC ID is cut short and the run comes out Incomplete.
 - `gap_findings.json` follows the SAAF finding schema (a list of findings) and carries no run status; read it together with `report.html`.
-- DOCX tables are not read (`doc.paragraphs` only), so controls kept in Word tables show up as false No match. Scanned PDFs give empty text without a warning.
+- DOCX tables are read row by row after the paragraphs, so their position in the document is lost and nested tables are not read (`test_docx_tables_are_read`). Scanned PDFs are stopped, not read: they need OCR first (CO-1.8).
 - Gap findings are not validated against `outputs/schemas/finding-schema.json`, and `evidence_references` is never filled.
 - The model is hard-coded (`MODEL = "claude-sonnet-4-6"`), with no flag or environment variable.
 - No committed reference outputs from a known-good run; inputs live in `sample_inputs/`, not the SAAF `samples/` folder.
@@ -120,7 +122,8 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 | CO-6.1 | ☑ | Secret scan, 19 October 2026 (pull request #4) |
 | CO-6.2 | ☐ | Code inspection: the key check in `main()` runs before text extraction |
 | CO-6.3 | ☑ | `.gitignore` |
-| CO-6.4 | ☑ | Offline test |
+| CO-1.8, CO-2.6 | ☑ | Offline tests |
+| CO-6.4 | ☑ | Offline tests |
 | M-1, M-2, N-1, N-3 | ☑ | Offline tests and code review, 17 November 2026 |
 | M-3, M-4, M-5 | ☐ | Existing behaviour; no test |
 | N-2, N-4, N-5 | ☐ | Checks in `llm_checks.yaml` |

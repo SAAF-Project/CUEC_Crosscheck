@@ -147,7 +147,7 @@ def score(case, text: str) -> Dict[str, Tuple[str, str]]:
     vendor, org = case.data["vendor"], case.data["org"]
     by_id: Dict[str, List[dict]] = {}
     for r in rows:
-        by_id.setdefault(str(r.get("cuec_id", "")).strip().upper(), []).append(r)
+        by_id.setdefault(agent.normalize_cuec_id(r.get("cuec_id")), []).append(r)
 
     def verdict(failures: List[str]) -> Tuple[str, str]:
         return ("fail", "; ".join(failures)) if failures else ("pass", "")

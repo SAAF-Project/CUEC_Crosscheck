@@ -8,7 +8,7 @@ import argparse
 import logging
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Callable, Dict, List, Optional, Tuple
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -57,8 +57,19 @@ def readme_ok() -> bool:
     return not missing
 
 
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]+\.py$|\.(test|spec)\.[jt]sx?$")
+
+
+def is_test_path(path: PurePath) -> bool:
+    """Match on forward slashes on every OS: str() of a Windows path uses backslashes.
+
+    Same fix as SAAF-Project/agent-template#11; drop this copy's change once that is merged and synced.
+    """
+    return bool(TEST_PATH.search(path.as_posix()))
+
+
 def has_tests() -> bool:
-    return any(re.search(r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]+\.py$|\.(test|spec)\.[jt]sx?$", str(p.relative_to(ROOT))) for p in files())
+    return any(is_test_path(p.relative_to(ROOT)) for p in files())
 
 
 def has_ci() -> bool:
