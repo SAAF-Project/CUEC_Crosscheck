@@ -1,5 +1,8 @@
 # Pinned 17 November 2026: the newest release of each that is at least 30 days old.
+# Exception, 19 November 2026: pypdf 6.21.4 is newer than 30 days, because 6.21.1 has eight High
+# advisories (GHSA-5849-834g-hvw5, GHSA-cggf-277g-3q54 and others) in which a crafted PDF hangs or
+# exhausts memory. The vendor report is the PDF an attacker controls, so the fix wins over the wait.
 anthropic==1.15.0
 loguru==0.7.3
-pypdf==6.21.1
+pypdf==6.21.4
 python-docx==1.2.0

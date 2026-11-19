@@ -124,6 +124,9 @@ The HTML report shows an overall Red / Amber / Green status, or Incomplete when 
 - **Incomplete shows everywhere.** `report.html` and `cuec_matches.md` open with UNABLE TO CONCLUDE and the reasons; every row of `cuec_matches.csv` starts with a `run_status` column, which survives sorting and filtering in a spreadsheet; the console prints the reasons; the exit code is 2.
 - **The data rule in both places.** The instruction that the documents are data sits in the system prompt and next to the documents.
 - **Safe output.** CSV cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading quote, so a crafted report cannot plant spreadsheet formulas. Every value in `report.html` is HTML-escaped, quotes included.
+- **Input limits.** A report over 25 MB, or with more than 400,000 characters of text, stops the run before parsing or before any model call. Text is never cut silently, because cutting could hide the CUEC that matters.
+- **Logs that cannot be forged.** Model and document text is logged on one escaped line (the raw answer as one JSON string), so planted text cannot add fake lines such as "Completeness check PASSED".
+- **No hidden characters.** Bidirectional overrides and zero-width characters are removed from every output, and `report.html` carries a Content-Security-Policy that blocks scripts.
 
 These follow the SAAF Guard build rules (`SAAF-Project/saaf-guard`), drawn from the Session 10 security challenge findings.
 - **Keys** come from `ANTHROPIC_API_KEY` only (prompt attribution can also ask for one with hidden input). Never commit a key.
@@ -163,7 +166,7 @@ python attribution/run.py --engine ../SAAF-Project/tools/scripts --live     # yo
 - The markers and the data instruction reduce prompt injection but cannot rule it out. The reference check and the pattern inventory are the code backstops.
 - The pattern inventory knows `UEC`, `CUEC` and `UCC` IDs. Reports without explicit IDs fall back to the model's inventory, which a crafted report can still steer.
 - Control references must be control IDs. An organizational report that names its controls only by section or page cannot be concluded automatically: Matched and Partial rows make the run Incomplete, for manual review.
-- Dependency versions are pinned to the newest releases at least 30 days old on 17 November 2026. They are newer than the versions this agent was first built with and have not been run live yet.
+- Dependency versions are pinned to the newest releases at least 30 days old on 17 November 2026. They are newer than the versions this agent was first built with and have not been run live yet. pypdf is the exception: 6.21.4, for eight High advisories in 6.21.1.
 - See [AUDIT-CRITERIA.md](AUDIT-CRITERIA.md) for the criteria this agent is judged against and its coverage gaps.
 
 ## Licence and contact

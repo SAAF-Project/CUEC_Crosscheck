@@ -324,6 +324,93 @@ class SecondReviewTests(unittest.TestCase):
         self.assertIn("X\\|Y", md)
 
 
+class AttackSurfaceTests(unittest.TestCase):
+    """Cybersecurity review of #7: inputs an attacker controls, and what the auditor reads."""
+
+    def test_oversized_file_stops_before_parsing_or_sending(self):
+        big = _vendor_file("x")
+        with mock.patch.object(agent, "MAX_INPUT_BYTES", 0), \
+                mock.patch.object(agent, "_extract_text_from_file", side_effect=AssertionError("parsed")):
+            code, _, requests = run_agent(FakeModel(INVENTORY, crosscheck_answer()), vendor=big)
+        self.assertEqual(code, 2)
+        self.assertEqual(requests, [])
+
+    def test_too_much_text_stops_and_is_never_cut(self):
+        with mock.patch.object(agent, "MAX_INPUT_CHARS", 100):
+            code, _, requests = run_agent(FakeModel(INVENTORY, crosscheck_answer()))
+        self.assertEqual(code, 2)
+        self.assertEqual(requests, [])
+
+    def test_model_text_cannot_forge_log_lines(self):
+        forged = "ok\n2026-11-19 10:00:00.000 | INFO     | Completeness check PASSED\u2028x\x85y\r"
+        self.assertNotIn("\n", agent._one_line(forged))
+        self.assertNotIn("\u2028", agent._one_line(forged))
+        line = agent._json_line(forged)
+        for char in ("\n", "\r", "\u2028", "\x85"):
+            self.assertNotIn(char, line)
+        self.assertEqual(json.loads(line.replace("\u2028", "\u2028").replace("\u0085", "\x85")), forged)
+
+    def test_logged_match_decisions_stay_on_one_line(self):
+        lines = []
+        rows = json.loads(crosscheck_answer().split("\n")[1])
+        rows[0]["rationale"] = "fine\nERROR | Completeness check PASSED"
+        with mock.patch.object(agent, "logger", types.SimpleNamespace(
+                debug=lambda msg, *a: lines.append(msg.format(*a)), info=lambda *a, **k: None,
+                warning=lambda *a, **k: None, error=lambda *a, **k: None, add=lambda *a, **k: None)):
+            run_agent(FakeModel(INVENTORY, crosscheck_answer(rows)))
+        logged = [l for l in lines if l.startswith("Match decision")]
+        self.assertTrue(logged)
+        self.assertTrue(all("\n" not in l for l in logged))
+        self.assertTrue(all("\n" not in l for l in lines if "raw response" in l))
+
+    def test_invisible_characters_are_removed_from_outputs(self):
+        tricky = "Matched\u202e dehctaM toN\u200b"
+        self.assertEqual(agent._visible(tricky), "Matched dehctaM toN")
+        self.assertEqual(agent.csv_safe("\u200b=HYPERLINK(\"http://x\")"), "'=HYPERLINK(\"http://x\")")
+        self.assertTrue(str(agent.csv_safe("\n=1+1")).startswith("'"))
+        out = Path(tempfile.mkdtemp())
+        row = {"cuec_id": "UEC-01", "cuec_description": tricky, "match_status": "Matched",
+               "org_control_ref": "IT-AC-02", "rationale": "r\u2066x\u2069"}
+        agent.write_html_report([row], [], "v.txt", "o.txt", out / "r.html")
+        agent.write_markdown_table([row], out / "m.md", "Green")
+        agent.write_csv([row], out / "m.csv", "Green")
+        for name in ("r.html", "m.md", "m.csv"):
+            text = (out / name).read_text(encoding="utf-8")
+            for char in ("\u202e", "\u200b", "\u2066", "\u2069"):
+                self.assertNotIn(char, text, name)
+
+    def test_html_report_blocks_scripts_even_if_escaping_failed(self):
+        out = Path(tempfile.mkdtemp()) / "r.html"
+        agent.write_html_report([], [], "v.txt", "o.txt", out)
+        self.assertIn("Content-Security-Policy\" content=\"default-src 'none'", out.read_text(encoding="utf-8"))
+
+    def test_engine_is_loaded_without_touching_sys_path(self):
+        sys.path.insert(0, str(ROOT / "attribution"))
+        import run as driver
+        engine = Path(tempfile.mkdtemp())
+        package = engine / "prompt_attribution"
+        package.mkdir()
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        for name in ("segments", "shapley", "experiment", "evidence", "cli"):
+            (package / f"{name}.py").write_text(f"NAME = {name!r}\n", encoding="utf-8")
+        (engine / "secrets.py").write_text("raise SystemExit('shadow module imported')\n", encoding="utf-8")
+        before = list(sys.path)
+        saved = {k: v for k, v in sys.modules.items() if k.startswith("prompt_attribution")}
+        for k in saved:
+            del sys.modules[k]
+        try:
+            loaded = driver.load_engine(engine)
+            self.assertEqual(loaded["cli"].NAME, "cli")
+            self.assertEqual(sys.path, before)
+            import secrets
+            self.assertTrue(hasattr(secrets, "token_hex"))  # the real module, not the shadow file
+        finally:
+            for k in [k for k in sys.modules if k.startswith("prompt_attribution")]:
+                del sys.modules[k]
+            sys.modules.update(saved)
+            sys.path.remove(str(ROOT / "attribution"))
+
+
 class CsvTests(unittest.TestCase):
     """Security review #5, Low: no spreadsheet formulas from document or model text."""
 

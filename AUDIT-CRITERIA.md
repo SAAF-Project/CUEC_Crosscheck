@@ -76,6 +76,10 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 - [code] CO-6.2 Given a run without `ANTHROPIC_API_KEY`, the command exits with an error before reading or sending any document. Existing behaviour in `main()`; not covered by a test yet.
 - [code] CO-6.3 Given the repository, `output/` (logs with document excerpts and raw model answers) and `.env` are excluded by `.gitignore`.
 - [code] CO-6.4 Given document or model text with HTML or script markup (for example `<script>` or `"><img onerror=...>`), `report.html` shows it as inert text: every value goes through `html.escape`, quotes included. The same holds for `cuec_matches.md`, which Markdown previewers render with inline HTML: every cell is escaped, kept on one line, and cannot break the table. Tests: `test_html_escapes_quotes`, `test_markdown_cells_are_inert_and_robust`.
+- [code] CO-6.5 Given a report larger than 25 MB, or with more than 400,000 characters of text, the run stops with exit code 2 before parsing (for size) or before any model call (for text); text is never cut. This limits memory bombs and "denial of wallet" through a padded report. Tests: `test_oversized_file_stops_before_parsing_or_sending`, `test_too_much_text_stops_and_is_never_cut`.
+- [code] CO-6.6 Given model or document text with line breaks (including U+2028, U+2029 and NEL), it cannot forge log lines: match decisions and problems are logged on one escaped line, and the raw answer as one JSON string. Tests: `test_model_text_cannot_forge_log_lines`, `test_logged_match_decisions_stay_on_one_line`.
+- [code] CO-6.7 Given text with bidirectional overrides or zero-width characters ("Trojan Source"), they are removed from `report.html`, `cuec_matches.md` and `cuec_matches.csv`, and a zero-width character cannot hide a leading `=` from the CSV check. `report.html` carries a Content-Security-Policy that blocks scripts even if escaping failed. Tests: `test_invisible_characters_are_removed_from_outputs`, `test_html_report_blocks_scripts_even_if_escaping_failed`.
+- [code] CO-6.8 Given `pypdf`, the pinned version has no known advisory: 6.21.1 had eight High ones (a crafted PDF hangs or exhausts memory), so it is pinned to 6.21.4. Evidence: GitHub advisory database, 19 November 2026.
 
 ## 4. Good output / never do
 
@@ -103,6 +107,8 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 - Gap findings are not validated against `outputs/schemas/finding-schema.json`, and `evidence_references` is never filled.
 - The model is hard-coded (`MODEL = "claude-sonnet-4-6"`), with no flag or environment variable.
 - No committed reference outputs from a known-good run; inputs live in `sample_inputs/`, not the SAAF `samples/` folder.
+- Dependencies are pinned by version, not by hash (`pip install --require-hashes`), and there is no automated advisory check in CI (for example `pip-audit` or Dependabot); pypdf 6.21.1 was found by hand.
+- `attribution/run.py --engine` runs the engine code found at the path given; point it only at a SAAF-Project checkout you trust.
 - Data protection is advisory: nothing detects or redacts personal data before the API call. The DEBUG log quotes the documents, and no retention rule says how long logs are kept or where.
 
 ## 6. Status / validation
@@ -123,7 +129,8 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 | CO-6.2 | ☐ | Code inspection: the key check in `main()` runs before text extraction |
 | CO-6.3 | ☑ | `.gitignore` |
 | CO-1.8, CO-2.6 | ☑ | Offline tests |
-| CO-6.4 | ☑ | Offline tests |
+| CO-6.4 to CO-6.7 | ☑ | Offline tests |
+| CO-6.8 | ☑ | GitHub advisory database, 19 November 2026 |
 | M-1, M-2, N-1, N-3 | ☑ | Offline tests and code review, 17 November 2026 |
 | M-3, M-4, M-5 | ☐ | Existing behaviour; no test |
 | N-2, N-4, N-5 | ☐ | Checks in `llm_checks.yaml` |

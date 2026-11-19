@@ -15,6 +15,7 @@ Results are for human review: they describe this prompt, model and synthetic cas
 
 import argparse
 import importlib
+import importlib.util
 import json
 import sys
 from datetime import datetime
@@ -62,7 +63,18 @@ def load_engine(engine_dir: Path):
         path = package / name
         if path.is_symlink() or not path.is_file():
             raise FileNotFoundError(f"{path} is missing or a symlink: point --engine at SAAF-Project/tools/scripts")
-    sys.path.insert(0, str(engine_dir.resolve()))
+    # Load the package from its exact folder. Putting engine_dir on sys.path instead would let any
+    # file there named like a standard module (secrets.py, json.py) replace it for this process.
+    package = package.resolve()
+    loaded = sys.modules.get("prompt_attribution")
+    if loaded is not None and Path(getattr(loaded, "__file__", "")).resolve().parent != package:
+        raise ImportError(f"another prompt_attribution is already loaded from {loaded.__file__}")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location(
+            "prompt_attribution", package / "__init__.py", submodule_search_locations=[str(package)])
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["prompt_attribution"] = module
+        spec.loader.exec_module(module)
     names = ("segments", "shapley", "experiment", "evidence", "cli")
     return {n: importlib.import_module(f"prompt_attribution.{n}") for n in names}
 
