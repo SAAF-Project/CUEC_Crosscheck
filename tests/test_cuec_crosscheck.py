@@ -41,8 +41,10 @@ class FakeModel:
     def __init__(self, inventory, crosscheck, stop_reason="end_turn"):
         self.answers = [_Message(inventory), _Message(crosscheck, stop_reason)]
         self.requests = []
+        self.client_options = []
 
-    def Anthropic(self):  # noqa: N802 - mirrors anthropic.Anthropic()
+    def Anthropic(self, **options):  # noqa: N802 - mirrors anthropic.Anthropic()
+        self.client_options.append(options)
         return types.SimpleNamespace(messages=types.SimpleNamespace(create=self._create))
 
     def _create(self, **kwargs):
@@ -57,6 +59,13 @@ import cuec_crosscheck as agent  # noqa: E402
 
 INVENTORY = json.dumps(["UEC-01", "UEC-02", "UEC-03", "UEC-04", "UEC-05"])
 REFS = {"UEC-01": "IT-AC-02", "UEC-02": "IT-AC-03", "UEC-03": "BC-01", "UEC-04": "IT-DM-01", "UEC-05": "IT-INC-01"}
+ORG_DESCRIPTIONS = {
+    "IT-AC-02": "Access rights to all critical systems are reviewed quarterly by the system owner.",
+    "IT-AC-03": "Upon employee termination or role change, HR notifies IT within four business hours.",
+    "BC-01": "A business continuity plan is maintained covering critical IT systems and key third-party service dependencies.",
+    "IT-DM-01": "A data classification policy is maintained and communicated to all staff annually.",
+    "IT-INC-01": "All staff are required to report suspected security incidents to the IT Security team via the internal ticketing portal within 24 hours of discovery.",
+}
 
 
 def _descriptions():
@@ -76,18 +85,19 @@ DESCRIPTIONS = _descriptions()
 def crosscheck_answer(rows=None, status="Matched", findings=None):
     rows = rows if rows is not None else [
         {"cuec_id": c, "cuec_description": DESCRIPTIONS[c], "match_status": status, "org_control_ref": r,
-         "org_control_description": "synthetic", "rationale": "synthetic"} for c, r in REFS.items()]
+         "org_control_description": ORG_DESCRIPTIONS[r], "rationale": "synthetic"} for c, r in REFS.items()]
     return f"CUEC_MATCHES\n{json.dumps(rows)}\nGAP_FINDINGS\n{json.dumps(findings or [])}"
 
 
-def run_agent(model, vendor=SAMPLES / "vendor_soc2_excerpt.txt"):
+def run_agent(model, vendor=SAMPLES / "vendor_soc2_excerpt.txt", out=None, key="sk-ant-test-not-a-real-key",
+              org=SAMPLES / "org_controls_excerpt.txt"):
     """Run main() on the sample inputs; returns (exit code, output dir contents, requests sent)."""
-    out = Path(tempfile.mkdtemp())
+    out = out or Path(tempfile.mkdtemp())
     argv = ["cuec_crosscheck.py", "--vendor-report", str(vendor),
-            "--org-report", str(SAMPLES / "org_controls_excerpt.txt"), "--output-dir", str(out)]
+            "--org-report", str(org), "--output-dir", str(out)]
     code = 0
     with mock.patch.object(agent, "anthropic", model), mock.patch.object(sys, "argv", argv), \
-            mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-test-not-a-real-key"}), \
+            mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": key}), \
             contextlib.redirect_stdout(io.StringIO()):
         try:
             agent.main()
@@ -172,8 +182,9 @@ class ModelOutputCheckedTests(unittest.TestCase):
 
     def test_gap_rating_must_follow_the_status(self):
         rows = json.loads(crosscheck_answer().split("\n")[1])
-        rows[4].update(match_status="No match", org_control_ref=None)
-        right = [{"id": "F-01", "title": "t", "risk_rating": "High", "observation": "o", "recommendation": "r"}]
+        rows[4].update(match_status="No match", org_control_ref=None, org_control_description=None)
+        right = [{"id": "F-01", "title": "t", "risk_rating": "High", "observation": "o", "recommendation": "r",
+                  "evidence_references": ["UEC-05"]}]
         downgraded = [dict(right[0], risk_rating="Low")]
         self.assertEqual(run_agent(FakeModel(INVENTORY, crosscheck_answer(rows, findings=right)))[0], 0)
         self.assertEqual(run_agent(FakeModel(INVENTORY, crosscheck_answer(rows, findings=downgraded)))[0], 2)
@@ -409,6 +420,207 @@ class AttackSurfaceTests(unittest.TestCase):
                 del sys.modules[k]
             sys.modules.update(saved)
             sys.path.remove(str(ROOT / "attribution"))
+
+
+class NovemberReviewRepairs(unittest.TestCase):
+    """Reproductions of izzetp's 19 November review on ac1af42; no model calls."""
+
+    def test_prose_standards_are_not_control_identifiers(self):
+        text = "We follow SOC-2 and NIST-800 despite COVID-19.\nControl IT-AC-02 — Reviews\nReview access quarterly."
+        for fake in ("SOC-2", "NIST-800", "COVID-19"):
+            row = [{"cuec_id": "UEC-01", "match_status": "Matched", "org_control_ref": fake}]
+            self.assertTrue(agent.verify_refs(row, text), fake)
+        self.assertEqual(agent.org_control_ids(text), {"IT-AC-02"})
+
+    def test_common_control_formats_require_heading_or_first_cell(self):
+        for cid in ("IT-AC-01", "BC-01", "A.5.23", "CC6.1", "AC01", "AC.01", "ITGC 01"):
+            with self.subTest(cid=cid):
+                self.assertEqual(agent.org_control_ids(f"Control {cid} — Access review\nReview access quarterly."), {cid})
+                self.assertEqual(agent.org_control_ids(f"| {cid} | Review access quarterly. |"), {cid})
+                self.assertEqual(agent.org_control_ids(f"## {cid}: Access review\nReview access quarterly."), {cid})
+                self.assertEqual(agent.org_control_ids(f"The policy mentions {cid} but defines no control."), set())
+                self.assertEqual(agent.org_control_ids(f"| Explanation | {cid} |"), set())
+
+    def test_real_id_with_invented_control_description_is_incomplete(self):
+        rows = json.loads(crosscheck_answer().split("\n")[1])
+        rows[0]["org_control_description"] = "All user access is independently approved before provisioning every single account."
+        code, out, _ = run_agent(FakeModel(INVENTORY, crosscheck_answer(rows)))
+        self.assertEqual(code, 2)
+        self.assertIn("org_control_description", (out / "report.html").read_text())
+
+    def test_description_cannot_be_borrowed_from_another_org_control(self):
+        row = [{"cuec_id": "UEC-01", "match_status": "Matched", "org_control_ref": "IT-AC-02",
+                "org_control_description": ORG_DESCRIPTIONS["IT-AC-03"]}]
+        self.assertTrue(agent.verify_org_descriptions(row, ORG_TEXT))
+        row[0]["org_control_description"] = ORG_DESCRIPTIONS["IT-AC-02"]
+        self.assertEqual(agent.verify_org_descriptions(row, ORG_TEXT), [])
+
+    def test_short_complete_cuec_is_valid_but_fragment_is_not(self):
+        vendor = "UEC-01\nReview user access quarterly."
+        rows = json.loads(crosscheck_answer().split("\n")[1])[:1]
+        rows[0]["cuec_description"] = "Review user access quarterly."
+        code, _, _ = run_agent(FakeModel('["UEC-01"]', crosscheck_answer(rows)), vendor=_vendor_file(vendor))
+        self.assertEqual(code, 0)
+        rows[0]["cuec_description"] = "user access"
+        self.assertTrue(agent.verify_descriptions(rows, vendor))
+
+    def test_pdf_hyphenation_and_zero_width_are_normalized_for_verification(self):
+        vendor = "UEC-01\nThe user shall perform compre-\nhensive access reviews at least annually."
+        row = [{"cuec_id": "UEC-01", "cuec_description": "The user shall perform comprehensive access reviews at least annually."}]
+        self.assertEqual(agent.verify_descriptions(row, vendor), [])
+        self.assertEqual(agent.verify_descriptions(row, vendor.replace("access", "ac\u200bcess")), [])
+
+    def test_inline_cuec_reference_does_not_end_own_section(self):
+        vendor = "UEC-01 — Reviews\nReview access as described in UEC-02 and notify the owner within one day.\nUEC-02 — Notice\nNotify the responsible owner promptly."
+        row = [{"cuec_id": "UEC-01", "cuec_description": "Review access as described in UEC-02 and notify the owner within one day."}]
+        self.assertEqual(agent.verify_descriptions(row, vendor), [])
+
+    def test_ranges_expand_without_hiding_missing_ids(self):
+        self.assertEqual(agent.inventory_from_text("UEC-01 through UEC-05"), [f"UEC-{i:02d}" for i in range(1, 6)])
+        self.assertTrue(agent.reconcile_inventory(agent.inventory_from_text("UEC-01 through UEC-05"), ["UEC-01", "UEC-05"])[1])
+        self.assertEqual(agent.inventory_from_text("uec-1 to uec-3"), ["UEC-01", "UEC-02", "UEC-03"])
+
+    def test_uec_cuec_alias_is_resolved_only_if_unambiguous(self):
+        self.assertEqual(agent.reconcile_inventory(["CUEC-03"], ["UEC-03"]), (["CUEC-03"], []))
+        self.assertTrue(agent.reconcile_inventory(["CUEC-03", "UEC-03"], ["UEC-03"])[1])
+        vendor = "CUEC 3\nReview user access quarterly."
+        rows = json.loads(crosscheck_answer().split("\n")[1])[:1]
+        rows[0].update(cuec_id="UEC-03", cuec_description="Review user access quarterly.")
+        self.assertEqual(run_agent(FakeModel('["UEC-03"]', crosscheck_answer(rows)), vendor=_vendor_file(vendor))[0], 0)
+
+    def test_parser_handles_string_brackets_and_mentions_in_reasoning(self):
+        rows = [{"cuec_description": 'Review [access] and quote "the owner".'}]
+        text = "I will return CUEC_MATCHES and GAP_FINDINGS below.\nCUEC_MATCHES\n" + json.dumps(rows) + "\nGAP_FINDINGS\n[]"
+        self.assertEqual(agent._extract_json_block(text, "CUEC_MATCHES"), rows)
+        self.assertEqual(agent._extract_json_block(text, "GAP_FINDINGS"), [])
+
+    def test_parser_requires_unique_separate_labels_and_does_not_reuse_array(self):
+        for text in ("CUEC_MATCHES\n[]", "Reasoning mentions GAP_FINDINGS\n[]", "GAP_FINDINGS\n[]\nGAP_FINDINGS\n[]"):
+            self.assertIsNone(agent._extract_json_block(text, "GAP_FINDINGS"))
+        self.assertEqual(agent._extract_json_block('GAP_FINDINGS\n```json\n[]\n```', "GAP_FINDINGS"), [])
+        self.assertIsNone(agent._extract_json_block('GAP_FINDINGS\n[] trailing prose', "GAP_FINDINGS"))
+
+    def test_missing_gap_label_is_incomplete_even_when_everything_matches(self):
+        response = crosscheck_answer().split("\nGAP_FINDINGS")[0]
+        self.assertEqual(run_agent(FakeModel(INVENTORY, response))[0], 2)
+
+    def test_malformed_row_types_fail_closed_without_crashing(self):
+        for field, value in (("match_status", ["Matched"]), ("rationale", "")):
+            rows = json.loads(crosscheck_answer().split("\n")[1])
+            rows[0][field] = value
+            self.assertEqual(run_agent(FakeModel(INVENTORY, crosscheck_answer(rows)))[0], 2)
+
+    def test_gap_finding_must_name_the_exact_unmatched_cuec(self):
+        rows = [{"cuec_id": "UEC-01", "match_status": "No match"}, {"cuec_id": "UEC-02", "match_status": "Matched"}]
+        finding = {"id": "F-01", "risk_rating": "High", "evidence_references": ["UEC-02"]}
+        self.assertTrue(agent.check_findings(rows, [finding]))
+        finding["evidence_references"] = ["UEC-01"]
+        self.assertEqual(agent.check_findings(rows, [finding]), [])
+        finding["observation"] = "UEC-02 has no matching control."
+        self.assertTrue(agent.check_findings(rows, [finding]))
+
+    def test_duplicate_missing_and_wrong_rating_findings_are_not_counted_as_coverage(self):
+        rows = [{"cuec_id": "UEC-01", "match_status": "No match"}, {"cuec_id": "UEC-02", "match_status": "Partial"}]
+        good = [{"id": "F-01", "risk_rating": "High", "evidence_references": ["UEC-01"]},
+                {"id": "F-02", "risk_rating": "Medium", "evidence_references": ["UEC-02"]}]
+        self.assertEqual(agent.check_findings(rows, good), [])
+        for bad in (good[:1], good + good[:1], [dict(good[0], risk_rating="Medium"), good[1]],
+                    [dict(good[0], evidence_references=[]), good[1]]):
+            self.assertTrue(agent.check_findings(rows, bad))
+
+    def test_incomplete_findings_are_empty_and_machine_status_explains_why(self):
+        rows = json.loads(crosscheck_answer().split("\n")[1])
+        rows[0].update(match_status="No match", org_control_ref=None, org_control_description=None)
+        wrong = [{"id": "F-01", "risk_rating": "High", "evidence_references": ["UEC-02"]}]
+        code, out, _ = run_agent(FakeModel(INVENTORY, crosscheck_answer(rows, findings=wrong)))
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads((out / "gap_findings.json").read_text()), [])
+        metadata = json.loads((out / "run_metadata.json").read_text())
+        self.assertEqual(metadata["status"], "Incomplete")
+        self.assertFalse(metadata["gap_findings_exported"])
+        self.assertEqual(len(metadata["input_text_sha256"]["vendor"]), 64)
+
+    def test_model_cannot_claim_a_closed_or_non_ai_gap(self):
+        rows = json.loads(crosscheck_answer().split("\n")[1])
+        rows[0].update(match_status="No match", org_control_ref=None, org_control_description=None)
+        for changed in ({"status": "Closed"}, {"ai_assisted": False}):
+            finding = {"id": "F-01", "risk_rating": "High", "evidence_references": ["UEC-01"], **changed}
+            self.assertEqual(run_agent(FakeModel(INVENTORY, crosscheck_answer(rows, findings=[finding])))[0], 2)
+
+    def test_preflight_failure_marks_artifacts_incomplete_without_model_calls(self):
+        code, out, requests = run_agent(FakeModel(INVENTORY, crosscheck_answer()), vendor=_vendor_file("   "))
+        self.assertEqual(code, 2)
+        self.assertEqual(requests, [])
+        self.assertEqual(json.loads((out / "gap_findings.json").read_text()), [])
+        metadata = json.loads((out / "run_metadata.json").read_text())
+        self.assertEqual((metadata["status"], metadata["model_attempts"]), ("Incomplete", 0))
+        self.assertIn(">Incomplete<", (out / "report.html").read_text())
+
+
+class FailurePathArtifacts(unittest.TestCase):
+    """A failed invocation must invalidate a previous complete run in the same folder."""
+
+    def completed_run(self):
+        rows = json.loads(crosscheck_answer().split("\n")[1])
+        rows[0].update(match_status="No match", org_control_ref=None, org_control_description=None)
+        findings = [{"id": "F-01", "title": "Access gap", "risk_rating": "High", "evidence_references": ["UEC-01"],
+                     "observation": "UEC-01 has no matching control.", "recommendation": "Implement the access review."}]
+        code, out, _ = run_agent(FakeModel(INVENTORY, crosscheck_answer(rows, findings=findings)))
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads((out / "gap_findings.json").read_text()))
+        metadata = json.loads((out / "run_metadata.json").read_text())
+        self.assertEqual(metadata["status"], "Red")
+        return out, metadata["run_id"]
+
+    def assert_invalidated(self, out, old_id, attempts, completed, uncertain):
+        self.assertEqual(json.loads((out / "gap_findings.json").read_text()), [])
+        self.assertIn(">Incomplete<", (out / "report.html").read_text())
+        self.assertIn("UNABLE TO CONCLUDE", (out / "cuec_matches.md").read_text())
+        with (out / "cuec_matches.csv").open() as file:
+            self.assertEqual(list(csv.DictReader(file)), [])
+        metadata = json.loads((out / "run_metadata.json").read_text())
+        self.assertNotEqual(metadata["run_id"], old_id)
+        self.assertEqual(metadata["status"], "Incomplete")
+        self.assertFalse(metadata["gap_findings_exported"])
+        self.assertEqual(metadata["model_attempts"], attempts)
+        self.assertEqual(metadata["model_stages_completed"], completed)
+        self.assertEqual(metadata["model_outcome_uncertain"], uncertain)
+        self.assertNotIn("secret-exception-content", json.dumps(metadata))
+
+    def test_missing_key_invalidates_preceding_complete_findings(self):
+        out, old_id = self.completed_run()
+        code, _, requests = run_agent(FakeModel(INVENTORY, crosscheck_answer()), out=out, key="")
+        self.assertEqual(code, 1)
+        self.assertEqual(requests, [])
+        self.assert_invalidated(out, old_id, 0, 0, False)
+
+    def test_missing_vendor_or_org_file_invalidates_preceding_findings(self):
+        for argument in ("vendor", "org"):
+            with self.subTest(argument=argument):
+                out, old_id = self.completed_run()
+                code, _, requests = run_agent(FakeModel(INVENTORY, crosscheck_answer()), out=out,
+                                              **{argument: out / "does-not-exist.txt"})
+                self.assertEqual(code, 1)
+                self.assertEqual(requests, [])
+                self.assert_invalidated(out, old_id, 0, 0, False)
+
+    def test_provider_failure_keeps_uncertainty_and_never_retries(self):
+        for failed_call in (1, 2):
+            with self.subTest(failed_call=failed_call):
+                class FailingModel(FakeModel):
+                    def _create(self, **kwargs):
+                        self.requests.append(kwargs)
+                        if len(self.requests) == failed_call:
+                            raise TimeoutError("secret-exception-content")
+                        return self.answers.pop(0)
+
+                out, old_id = self.completed_run()
+                model = FailingModel(INVENTORY, crosscheck_answer())
+                code, _, requests = run_agent(model, out=out)
+                self.assertEqual(code, 2)
+                self.assertEqual(len(requests), failed_call)
+                self.assertTrue(all(options == {"max_retries": 0} for options in model.client_options))
+                self.assert_invalidated(out, old_id, failed_call, failed_call - 1, True)
 
 
 class CsvTests(unittest.TestCase):

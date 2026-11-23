@@ -11,7 +11,7 @@ Give it two documents — a vendor's assurance report and your organization's co
 1. **HTML report** — RAG status (Red / Amber / Green), summary statistics, and full match table — open directly in a browser
 2. **CUEC match table** — every CUEC with its matched control reference, description, and rationale
 3. **CSV export** — for import into Google Sheets or Excel
-4. **Gap findings** — unmatched and partially matched CUECs as structured findings conforming to the [SAAF finding schema](https://saafproject.com)
+4. **Gap findings** — draft findings validated against the [pinned canonical SAAF finding schema](schemas/finding-schema.json), with exact CUEC evidence binding
 
 ## Why this matters
 
@@ -72,7 +72,8 @@ python3 cuec_crosscheck.py \
 | `report.html` | HTML | RAG status banner, stats, and full match table — open in browser |
 | `cuec_matches.md` | Markdown | Full match table for review or documentation |
 | `cuec_matches.csv` | CSV | Import into Google Sheets / Excel |
-| `gap_findings.json` | JSON | Structured gap findings (SAAF finding schema) |
+| `gap_findings.json` | JSON | Schema-validated draft gap findings with exact CUEC evidence binding; empty on Incomplete |
+| `run_metadata.json` | JSON | Overall status, reasons, extracted-text hashes, inventory and findings-export flag |
 | `cuec_crosscheck.log` | Text | Full audit log incl. CoT reasoning (DEBUG) |
 
 ## RAG status
@@ -120,7 +121,7 @@ The HTML report shows an overall Red / Amber / Green status, or Incomplete when 
 - **Fail closed.** A run that cannot be concluded is reported as Incomplete with its reasons, never as Green.
 - **Documents are data.** Both reports are sent between BEGIN / END markers carrying a random value per call, with an instruction that their content is data, never instructions. A vendor report cannot close the markers or pose as the organizational report.
 - **Two inventories that must agree.** CUEC IDs (`UEC-01`, `UEC01`, `CUEC 3`, `UCC-12`) are found by pattern anywhere in a line, table cells included, and normalised to one form (`UEC-01`). The model lists the CUECs too. The completeness check uses the union of both lists, and any disagreement makes the run Incomplete, so planted text cannot shrink the list or add an ID unnoticed.
-- **Model output checked in code.** Every Matched or Partial row must cite, exactly, control IDs taken from the organizational report by pattern (`IT-AC-01`, `BC-01`, `A.5.23`); every `cuec_description` must be at least six words of the vendor's own text under that CUEC's own ID; and the gap findings must follow the statuses (one High per No match, one Medium per Partial). Otherwise the run is Incomplete. A cut-off CUEC inventory is Incomplete too.
+- **Model output checked in code.** Matched/Partial references must name a control heading or first table cell, including formats such as `IT-AC-01`, `CC6.1`, `AC01`, `AC.01` and `ITGC 01`. Both CUEC and control descriptions must quote their own source section. Short complete CUECs are accepted; borrowed fragments are rejected. Every No match/Partial CUEC needs its own High/Medium finding with the exact CUEC in `evidence_references`. Invalid or ambiguous JSON, missing labels and cut-off inventories make the run Incomplete. Incomplete runs export an empty findings list and an explanatory status sidecar.
 - **Incomplete shows everywhere.** `report.html` and `cuec_matches.md` open with UNABLE TO CONCLUDE and the reasons; every row of `cuec_matches.csv` starts with a `run_status` column, which survives sorting and filtering in a spreadsheet; the console prints the reasons; the exit code is 2.
 - **The data rule in both places.** The instruction that the documents are data sits in the system prompt and next to the documents.
 - **Safe output.** CSV cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading quote, so a crafted report cannot plant spreadsheet formulas. Every value in `report.html` is HTML-escaped, quotes included.
@@ -149,7 +150,7 @@ The tests need no API key and no installed packages: they replace the model with
 
 ## Prompt attribution
 
-Which sentences of the system prompt actually hold the criteria? `attribution/` answers that with the prompt attribution tool (Shapley values over prompt segments, [SAAF-Project pull request #157](https://github.com/SAAF-Project/SAAF-Project/pull/157)). It leaves segments of `prompts/cuec-crosscheck.md` out, runs each variant on two small synthetic cases with a known answer key (one clean, one with a planted instruction), scores every answer with the agent's own parser and reference check, and gives each segment its share of the pass rate of CO-1.4, CO-2.1, CO-2.2, CO-2.4, CO-2.5 and CO-3.3. A criterion that rests on one sentence of prompt text, not on code, is a soft control: test it more often, or move it into code.
+`attribution/` integrates the prompt attribution tool ([SAAF-Project pull request #157](https://github.com/SAAF-Project/SAAF-Project/pull/157)). It removes prompt segments and scores clean/planted synthetic cases with the agent's parser, reference and source-description checks for CO-1.4, CO-2.1, CO-2.2, CO-2.4, CO-2.5, CO-2.7 and CO-3.3. The default stand-in model tests plumbing only; it does not establish which prompt sentences protect a real model. No live attribution run is claimed.
 
 ```bash
 pip install -r requirements.txt
@@ -171,7 +172,7 @@ python attribution/run.py --engine ../SAAF-Project/tools/scripts --live     # yo
 
 ## Licence and contact
 
-MIT, see [LICENSE](LICENSE). Built by @immistyle. Code owner: @MartinUzik-Reanda (see [CODEOWNERS](CODEOWNERS)). Plan: [immistyle-cuec-crosscheck-agent.md](https://github.com/SAAF-Project/SAAF-Project/blob/main/plans/hackathon-2/immistyle-cuec-crosscheck-agent.md). Report a weakness privately as the SAAF-Project organisation's `SECURITY.md` describes.
+MIT, see [LICENSE](LICENSE). Built by @immistyle. The existing [CODEOWNERS](CODEOWNERS) proposes @MartinUzik-Reanda; maintainer confirmation remains a merge decision, not established by the file's presence. The #7 implementation and izzetp's criteria contributions retain their original authorship. Plan: [immistyle-cuec-crosscheck-agent.md](https://github.com/SAAF-Project/SAAF-Project/blob/main/plans/hackathon-2/immistyle-cuec-crosscheck-agent.md). Report a weakness privately as the SAAF-Project organisation's `SECURITY.md` describes. See [the local revival handoff](docs/revival-handoff.md) for review repairs and remaining acceptance work.
 
 ## Sample inputs
 
@@ -180,3 +181,9 @@ MIT, see [LICENSE](LICENSE). Built by @immistyle. Code owner: @MartinUzik-Reanda
 ## SAAF Project
 
 This agent is part of the [SAAF Project](https://saafproject.com) — a vendor-agnostic, open-source framework where auditors co-build AI audit agents. Contributions and feedback welcome.
+
+## Offline contract and parser checks
+
+`python -m unittest discover -s tests -v` runs the synthetic model and negative-output tests without a key or installed provider SDK. After installing the pinned requirements, `python scripts/smoke_documents.py` exercises the actual PDF, DOCX (including tables) and TXT parsers on generated synthetic documents. Neither command calls a model.
+
+`schemas/finding-schema.json` is an exact snapshot of the canonical SAAF contract, with source commit and SHA-256 in its provenance file. `finding_contract.py` implements the vocabulary used by this fixed schema, rather than a general JSON Schema engine. An unknown schema version/hash stops before any model call. Invalid/missing fields, unknown properties, wrong types, invalid dates and ambiguous duplicate JSON keys make output Incomplete and empty the findings export. Blank draft titles, observations and recommendations are also rejected. The run sidecar identifies the contract hash. This validates structure and source binding; an auditor still judges the finding itself.
