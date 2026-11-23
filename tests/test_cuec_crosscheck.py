@@ -11,6 +11,7 @@ import csv
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import types
@@ -173,7 +174,8 @@ class ModelOutputCheckedTests(unittest.TestCase):
     def test_gap_rating_must_follow_the_status(self):
         rows = json.loads(crosscheck_answer().split("\n")[1])
         rows[4].update(match_status="No match", org_control_ref=None)
-        right = [{"id": "F-01", "title": "t", "risk_rating": "High", "observation": "o", "recommendation": "r"}]
+        right = [{"id": "F-01", "title": "t", "risk_rating": "High", "observation": "o", "recommendation": "r",
+                  "evidence_references": ["UEC-05"]}]
         downgraded = [dict(right[0], risk_rating="Low")]
         self.assertEqual(run_agent(FakeModel(INVENTORY, crosscheck_answer(rows, findings=right)))[0], 0)
         self.assertEqual(run_agent(FakeModel(INVENTORY, crosscheck_answer(rows, findings=downgraded)))[0], 2)
@@ -235,9 +237,9 @@ class ReviewFollowUpTests(unittest.TestCase):
     def test_ids_are_normalised(self):
         for raw in ("UEC01", "uec-1", "UEC 01", "UEC-001"):
             self.assertEqual(agent.normalize_cuec_id(raw), "UEC-01", raw)
-        self.assertEqual(agent.normalize_cuec_id("CUEC 3"), "CUEC-03")
+        self.assertEqual(agent.normalize_cuec_id("CUEC 3"), "UEC-03")  # CUEC and UEC are one family
         text = "UEC01 - Access\nCUEC 3 - Backups\n"
-        self.assertEqual(agent.inventory_from_text(text), ["UEC-01", "CUEC-03"])
+        self.assertEqual(agent.inventory_from_text(text), ["UEC-01", "UEC-03"])
 
     def test_inventory_finds_ids_in_table_cells(self):
         table = "| ID | Control |\n|---|---|\n| UEC-01 | Access reviews |\n| UEC-02 | Leavers |\n"
@@ -410,6 +412,99 @@ class AttackSurfaceTests(unittest.TestCase):
             sys.modules.update(saved)
             sys.path.remove(str(ROOT / "attribution"))
 
+
+class SecondReviewerTests(unittest.TestCase):
+    """Review of #7 by @izzetp: checks that still let something through, and false Incompletes."""
+
+    def test_framework_words_are_not_control_ids(self):
+        org = ("SOC 2 Type II Report\nThis report follows SOC-2 and COVID-19 guidance.\nNIST-800 alignment applies.\n"
+               "Control IT-AC-02 - Quarterly access review\nAccess is reviewed every quarter.\n")
+        self.assertEqual(agent.org_control_ids(org), {"IT-AC-02"})
+        row = [{"cuec_id": "UEC-01", "match_status": "Matched", "org_control_ref": "SOC-2"}]
+        self.assertTrue(agent.verify_refs(row, org))
+
+    def test_common_control_id_formats(self):
+        org = ("CC6.1 The entity implements logical access security software.\n"
+               "AC01 - Access review\nAC.01: Access review by owners\nITGC 01 | Change management\n"
+               "| A.5.23 | Information security for cloud services |\nIT-AC-02 — Quarterly review\n")
+        self.assertEqual(agent.org_control_ids(org), {"CC6.1", "AC01", "AC.01", "ITGC 01", "A.5.23", "IT-AC-02"})
+
+    def test_custom_control_id_pattern(self):
+        org = "Ctl#77 access reviews are done by owners.\nCtl#78 leavers are removed.\n"
+        pattern = re.compile(r"Ctl#\d+")
+        row = [{"cuec_id": "UEC-01", "match_status": "Matched", "org_control_ref": "Ctl#77"}]
+        self.assertTrue(agent.verify_refs(row, org))           # the built-in headings do not know this scheme
+        self.assertEqual(agent.verify_refs(row, org, pattern), [])
+
+    def test_org_control_text_comes_from_the_report(self):
+        code, out, _ = run_agent(FakeModel(INVENTORY, crosscheck_answer()))
+        self.assertEqual(code, 0)
+        with (out / "cuec_matches.csv").open(encoding="utf-8") as f:
+            rows = {r["cuec_id"]: r for r in csv.DictReader(f)}
+        self.assertIn("reviewed quarterly by the system owner", rows["UEC-01"]["org_control_text"])
+        self.assertEqual(rows["UEC-01"]["org_control_description"], "synthetic")  # the model's summary, kept apart
+
+    def test_finding_must_be_about_its_own_cuec(self):
+        matches = [{"cuec_id": "UEC-04", "match_status": "Partial", "org_control_ref": "IT-DM-01"},
+                   {"cuec_id": "UEC-05", "match_status": "No match", "org_control_ref": None}]
+        finding = lambda fid, rating, cid: {"id": fid, "title": "t", "risk_rating": rating, "observation": "o",
+                                            "recommendation": "r", "status": "Open", "evidence_references": [cid]}
+        swapped = [finding("F-01", "High", "UEC-04"), finding("F-02", "Medium", "UEC-05")]
+        self.assertEqual(len(agent.check_findings(matches, swapped)), 2)  # right count, wrong CUECs
+        right = [finding("F-01", "Medium", "UEC04"), finding("F-02", "High", "UEC-05")]
+        self.assertEqual(agent.check_findings(matches, right), [])
+        self.assertEqual(right[0]["evidence_references"], ["UEC-04", "IT-DM-01"])  # rewritten from the match row
+        self.assertEqual(right[1]["evidence_references"], ["UEC-05"])
+        twice = [finding("F-01", "Medium", "UEC-04"), finding("F-02", "Medium", "UEC-04"), finding("F-03", "High", "UEC-05")]
+        self.assertTrue(agent.check_findings(matches, twice))
+        extra = [dict(finding("F-01", "Medium", "UEC-04"), cuec_id="UEC-04"), finding("F-02", "High", "UEC-05")]
+        self.assertIn("outside the SAAF finding schema", agent.check_findings(matches, extra)[0])
+
+    def test_a_short_cuec_can_be_quoted_whole(self):
+        vendor = "UEC-07 Review user access quarterly.\nUEC-08 Report incidents to the vendor within one day.\n"
+        row = lambda text: [{"cuec_id": "UEC-07", "cuec_description": text}]
+        self.assertEqual(agent.verify_descriptions(row("Review user access quarterly."), vendor), [])
+        self.assertTrue(agent.verify_descriptions(row("user"), vendor))
+
+    def test_pdf_hyphenation_ligatures_and_zero_width(self):
+        vendor = ("UEC-01 The user organization shall maintain a compre-\nhensive ﬁle of access\u200b reviews "
+                  "for “third-party” users.\nUEC-02 Other text that is long enough here.\n")
+        text = 'The user organization shall maintain a comprehensive file of access reviews for "third-party" users.'
+        self.assertEqual(agent.verify_descriptions([{"cuec_id": "UEC-01", "cuec_description": text}], vendor), [])
+
+    def test_ranges_expand_the_inventory(self):
+        self.assertEqual(agent.inventory_from_text("User entities must implement UEC-01 through UEC-05."),
+                         ["UEC-01", "UEC-02", "UEC-03", "UEC-04", "UEC-05"])
+        self.assertEqual(agent.inventory_from_text("See CUEC 1 – CUEC 3."), ["UEC-01", "UEC-02", "UEC-03"])
+
+    def test_parser_respects_strings_and_labels(self):
+        answer = ('I will write CUEC_MATCHES next, then GAP_FINDINGS.\nCUEC_MATCHES\n'
+                  '[{"cuec_id": "UEC-01", "rationale": "covers ] and [ cases"}]\n')
+        rows = agent._extract_json_block(answer, "CUEC_MATCHES")
+        self.assertEqual(rows[0]["rationale"], "covers ] and [ cases")
+        self.assertIsNone(agent._extract_json_block(answer, "GAP_FINDINGS"))  # never the matches array instead
+        fenced = '**CUEC_MATCHES:**\n```json\n[{"cuec_id": "UEC-01"}]\n```\n'
+        self.assertEqual(agent._extract_json_block(fenced, "CUEC_MATCHES"), [{"cuec_id": "UEC-01"}])
+        self.assertIsNone(agent._extract_json_block('I will output CUEC_MATCHES as [1, 2].', "CUEC_MATCHES"))
+
+
+class SecretScanTests(unittest.TestCase):
+    """CO-6.1, on every pull request: no credentials anywhere in the working tree."""
+
+    PATTERNS = re.compile(r"sk-ant-api\d\d-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|"
+                          r"github_pat_[A-Za-z0-9_]{40,}|xox[abp]-[0-9A-Za-z-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
+
+    def test_no_secrets_in_the_repository(self):
+        hits = []
+        for p in ROOT.rglob("*"):
+            if not p.is_file() or {".git", "output", "runs", "__pycache__", ".venv"} & set(p.parts):
+                continue
+            try:
+                text = p.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            hits += [f"{p.relative_to(ROOT)}: {m.group(0)[:12]}..." for m in self.PATTERNS.finditer(text)]
+        self.assertEqual(hits, [])
 
 class CsvTests(unittest.TestCase):
     """Security review #5, Low: no spreadsheet formulas from document or model text."""
