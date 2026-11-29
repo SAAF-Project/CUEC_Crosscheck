@@ -22,6 +22,7 @@ import re
 import secrets
 import sys
 import time
+import unicodedata
 from html import escape as _html_escape
 from pathlib import Path
 from typing import Optional
@@ -49,19 +50,33 @@ VALID_STATUSES = ("Matched", "Partial", "No match")
 # so IDs in table cells count too. Used for a deterministic inventory that text inside the report
 # cannot shrink the way it can steer a model.
 CUEC_ID_PATTERN = re.compile(r"(?<![A-Za-z0-9])((?:C?UEC|UCC)[- ]?\d{1,3})(?![A-Za-z0-9])", re.IGNORECASE)
+_CUEC_ID = r"(?:C?UEC|UCC)[- ]?\d{1,3}"
 CUEC_HEADING_PATTERN = re.compile(
-    r"^[ \t]*(?:#{1,6}[ \t]+)?(?:\|[ \t]*)?((?:C?UEC|UCC)[- ]?\d{1,3})"
-    r"(?=[ \t]*(?:[|:—–-]|$))", re.IGNORECASE | re.MULTILINE)
-_CONTROL_ID = r"(?:[A-Z]{1,6}(?:-[A-Z]{1,6}){0,3}-\d{1,4}[A-Z]?|[A-Z]{1,6}\.?\d{1,4}(?:\.\d{1,3})*|[A-Z]{1,6}[ ]\d{1,4})"
-# An ID must introduce a control heading, or occupy the first cell of a table.
-# Standards mentioned in prose (SOC-2/COVID-19/NIST-800) are not control definitions.
-ORG_CONTROL_ID_PATTERN = re.compile(
-    r"^[ \t]*(?:#{1,6}[ \t]+)?(?:Control[ \t]+(" + _CONTROL_ID + r")(?=[ \t]*(?:[—–:|-]|$))"
-    r"|\|[ \t]*(" + _CONTROL_ID + r")[ \t]*\|"
-    r"|(" + _CONTROL_ID + r")(?=[ \t]*(?:[—–:-]|$)))", re.IGNORECASE | re.MULTILINE)
-# Longer excerpts must occur under their own heading. A short description is
-# accepted only when it equals the complete substantive text of that section.
+    rf"^[ \t]*(?:#{{1,6}}[ \t]+)?(?:\|[ \t]*)?({_CUEC_ID})(?=[ \t|:—–-]|$)",
+    re.IGNORECASE | re.MULTILINE)
+# "UEC-01 through UEC-05": the IDs in between belong to the inventory too.
+CUEC_RANGE_PATTERN = re.compile(rf"(?<![A-Za-z0-9])({_CUEC_ID})\s*(?:through|thru|to|until|[-–—])\s*({_CUEC_ID})(?![0-9])",
+                                re.IGNORECASE)
+# Control IDs as organizational reports write them: IT-AC-01, BC-01, AC01, AC.01, CC6.1, ITGC 01, A.5.23.
+_ORG_ID = r"[A-Z]{1,6}(?:[-.][A-Z]{1,6}){0,3}[-. ]?\d{1,4}(?:[.-]\d{1,4}){0,3}[A-Z]?"
+# An ID counts only where it names a control: at the start of a heading line ("Control IT-AC-01 - ...",
+# "IT-AC-01: ...") or in the first cell of a table row ("| IT-AC-01 | ..."). "SOC-2" or "COVID-19" in
+# running text is not a control.
+ORG_CONTROL_HEADING = re.compile(
+    rf"^[ \t]*(?:[-*#>•]+[ \t]*)?(?:\|[ \t]*)?(?:\*\*)?(?:Control(?:[ \t]+ID)?[ \t]*:?[ \t]+)?(?:\*\*)?"
+    rf"({_ORG_ID})(?:\*\*)?(?=[ \t]*(?:[—–:|]|-[ \t]|\.[ \t]|$)|[ \t]+[A-Z(])", re.MULTILINE)
+# Leading words that look like an ID at the start of a line but name a framework, a section or a page.
+NOT_CONTROL_WORDS = {"SOC", "ISO", "IEC", "NIST", "ISAE", "SSAE", "AT-C", "PCI", "GDPR", "HIPAA", "COVID", "COBIT",
+                     "PART", "PAGE", "STEP", "TABLE", "ITEM", "NOTE", "ANNEX", "FIGURE", "ART", "Q"}
+# A description shorter than this cannot identify a CUEC ("user" appears in every report), unless the
+# CUEC's own text is shorter still.
 MIN_DESCRIPTION_WORDS = 6
+# The finding schema (SAAF-Project outputs/schemas/finding-schema.json), which allows no other fields.
+FINDING_FIELDS = {"id", "title", "risk_rating", "control_objective", "observation", "root_cause", "impact",
+                  "recommendation", "management_response", "target_date", "owner", "status", "ai_assisted",
+                  "evidence_references"}
+FINDING_REQUIRED = ("id", "title", "risk_rating", "observation", "recommendation")
+FINDING_STATUSES = ("Open", "In Progress", "Closed")
 # Ways a model writes "no reference" for a No match row.
 NO_REFERENCE = ("", "null", "none", "n/a", "na", "-", "—", "not applicable")
 # Input limits. A crafted or padded report could exhaust memory in the parser or run up the API bill
@@ -110,103 +125,145 @@ def _wrap(label: str, text: str, nonce: str) -> str:
 
 
 def normalize_cuec_id(value: object) -> str:
-    """One form for every way of writing a CUEC ID: UEC01, uec-1 and UEC 01 all become UEC-01."""
-    text = _visible(value).strip()
+    """One form for every way of writing a CUEC ID: UEC01, uec-1, UEC 01 and CUEC 1 all become UEC-01.
+
+    CUEC and UEC are one family (a report and a model often differ only in the C); UCC stays apart.
+    """
+    text = str(value or "").strip()
     m = re.fullmatch(r"(C?UEC|UCC)[-_ ]?0*(\d{1,3})", text, re.IGNORECASE)
-    return f"{m.group(1).upper()}-{int(m.group(2)):02d}" if m else text.upper()
+    if not m:
+        return text.upper()
+    family = "UCC" if m.group(1).upper() == "UCC" else "UEC"
+    return f"{family}-{int(m.group(2)):02d}"
 
 
 def inventory_from_text(vendor_text: str) -> list:
-    """CUEC IDs found in the vendor report by pattern, normalised, in order, without duplicates."""
+    """CUEC IDs found in the vendor report by pattern, normalised, in order, without duplicates.
+
+    A range ("UEC-01 through UEC-05") adds every ID in between (at most 50).
+    """
     vendor_text = _visible(vendor_text)
-    hits = list(CUEC_ID_PATTERN.finditer(vendor_text))
     found = []
-    for index, match in enumerate(hits):
-        current = normalize_cuec_id(match.group(1))
-        found.append(current)
-        if index + 1 < len(hits):
-            following = hits[index + 1]
-            connector = vendor_text[match.end():following.start()].strip().lower()
-            end = normalize_cuec_id(following.group(1))
-            prefix, first = current.rsplit("-", 1)
-            end_prefix, last = end.rsplit("-", 1)
-            if connector in {"through", "to", "–", "—", "-"} and prefix == end_prefix and int(first) <= int(last):
-                found.extend(f"{prefix}-{number:02d}" for number in range(int(first) + 1, int(last)))
+    ranges = {m.start(): m for m in CUEC_RANGE_PATTERN.finditer(vendor_text)}
+    for m in CUEC_ID_PATTERN.finditer(vendor_text):
+        found.append(normalize_cuec_id(m.group(1)))
+        r = ranges.get(m.start())
+        if r:
+            first, last = normalize_cuec_id(r.group(1)), normalize_cuec_id(r.group(2))
+            (fam, a), (fam2, b) = first.split("-"), last.split("-")
+            if fam == fam2 and 0 < int(b) - int(a) <= 50:
+                found += [f"{fam}-{n:02d}" for n in range(int(a) + 1, int(b))]
     return list(dict.fromkeys(found))
 
 
+def _loose(text: object) -> str:
+    """Text for a word-for-word comparison that survives PDF extraction and model retyping.
+
+    Joins words broken across lines with a hyphen, folds ligatures and full-width forms (NFKC),
+    treats curly and straight quotes and all dashes alike, drops hyphens and invisible characters,
+    and ignores case and whitespace. The words themselves must still match.
+    """
+    t = unicodedata.normalize("NFKC", _visible(text))
+    t = re.sub(r"-[ \t]*\r?\n[ \t]*", "", t)
+    t = t.translate(str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-", "‐": "-"}))
+    return " ".join(t.replace("-", "").split()).lower()
+
+
 def cuec_sections(vendor_text: str) -> dict:
-    """Heading/table boundaries; an inline CUEC cross-reference is not a new section."""
-    vendor_text = _visible(vendor_text)
-    hits = list(CUEC_HEADING_PATTERN.finditer(vendor_text))
-    sections: dict = {}
-    for i, m in enumerate(hits):
-        end = hits[i + 1].start() if i + 1 < len(hits) else len(vendor_text)
-        sections.setdefault(normalize_cuec_id(m.group(1)), []).append(vendor_text[m.end():end].strip(" \t|:—–-\n"))
-    return sections
-
-
-def _resolve_cuec_id(value: object, known) -> str:
-    """Alias UEC/CUEC only when the source defines one unambiguous form of that number."""
-    cid = normalize_cuec_id(value)
-    if cid in known:
-        return cid
-    match = re.fullmatch(r"C?UEC-(\d+)", cid)
-    aliases = [key for key in known if match and re.fullmatch(r"C?UEC-" + match.group(1), key)]
-    return aliases[0] if len(aliases) == 1 else cid
-
-
-def org_control_sections(org_text: str) -> dict:
-    text = _visible(org_text)
-    hits = list(ORG_CONTROL_ID_PATTERN.finditer(text))
+    """A heading or first table cell starts a section; an inline cross-reference does not."""
+    text = _visible(vendor_text)
+    hits = list(CUEC_HEADING_PATTERN.finditer(text))
     sections = {}
     for index, match in enumerate(hits):
-        cid = (match.group(1) or match.group(2) or match.group(3)).upper()
-        if re.match(r"^(?:C?UEC|UCC|SOC|COVID|NIST|ISO)(?:[- .]|\d)", cid):
-            continue
         end = hits[index + 1].start() if index + 1 < len(hits) else len(text)
-        sections.setdefault(cid, []).append(text[match.end():end].strip(" \t|:—–-\n"))
+        sections.setdefault(normalize_cuec_id(match.group(1)), []).append(text[match.start(1):end])
     return sections
 
 
-def org_control_ids(org_text: str) -> set:
-    """Control IDs found in the organizational report by pattern (CUEC IDs it quotes are left out)."""
-    return set(org_control_sections(org_text))
+def ambiguous_cuec_aliases(vendor_text: str) -> list:
+    """The author's UEC/CUEC aliases must not silently combine two distinct source headings."""
+    forms = {}
+    for match in CUEC_HEADING_PATTERN.finditer(_visible(vendor_text)):
+        raw = re.sub(r"[- ]", "", match.group(1)).upper()
+        family = "CUEC" if raw.startswith("CUEC") else ("UEC" if raw.startswith("UEC") else "UCC")
+        forms.setdefault(normalize_cuec_id(match.group(1)), set()).add(family)
+    return [cid for cid, families in forms.items() if {"UEC", "CUEC"} <= families]
+
+
+def _short_cuec_body(section: str) -> str:
+    """Whole body of a short heading/table control, excluding ID, title and later table cells."""
+    match = CUEC_ID_PATTERN.match(section)
+    body = section[match.end():].strip() if match else section.strip()
+    if body.startswith("|"):
+        return body[1:].split("|", 1)[0].strip()
+    first, separator, rest = body.partition("\n")
+    return rest.strip().split("\n\n", 1)[0] if separator and rest.strip() else first.strip(" :—–-")
+
+
+
+def _id_key(value: object) -> str:
+    """Compare control IDs on upper case and single spaces: "itgc  01" and "ITGC 01" are one ID."""
+    return " ".join(str(value or "").split()).upper()
+
+
+def org_control_sections(org_text: str, id_pattern: Optional["re.Pattern"] = None) -> dict:
+    """Control ID -> that control's own text in the organizational report.
+
+    By default an ID counts only at the start of a heading line or in the first cell of a table row,
+    and words such as SOC, ISO or PAGE are not IDs. ``id_pattern`` (``--control-id-pattern``) replaces
+    this for a client's own scheme: every match of its first group, or of the whole pattern, is an ID.
+    A control's text runs from its ID to the next control's ID.
+    """
+    if id_pattern is not None:
+        hits = [(m.start(), m.group(1) if id_pattern.groups else m.group(0)) for m in id_pattern.finditer(org_text)]
+    else:
+        hits = []
+        for m in ORG_CONTROL_HEADING.finditer(org_text):
+            ident = m.group(1)
+            lead = re.match(r"[A-Z]+(?:-[A-Z]+)?", ident).group(0)
+            if lead in NOT_CONTROL_WORDS or re.fullmatch(r"(C?UEC|UCC)[-. ]?\d+", ident):
+                continue
+            hits.append((m.start(1), ident))
+    sections: dict = {}
+    for i, (start, ident) in enumerate(hits):
+        end = hits[i + 1][0] if i + 1 < len(hits) else len(org_text)
+        sections.setdefault(_id_key(ident), []).append(org_text[start:end])
+    return sections
+
+
+def org_control_ids(org_text: str, id_pattern: Optional["re.Pattern"] = None) -> set:
+    """Control IDs found in the organizational report (see org_control_sections)."""
+    return set(org_control_sections(org_text, id_pattern))
+
+
+def org_control_text(sections: dict, ref: object, limit: int = 400) -> str:
+    """The report's own text for the controls a row cites, for the auditor to read next to the model's summary."""
+    parts = []
+    for p in _ref_parts(ref):
+        for text in sections.get(_id_key(p), [])[:1]:
+            flat = " ".join(_visible(text).split())
+            parts.append(flat if len(flat) <= limit else flat[:limit] + " ...")
+    return " | ".join(parts)
 
 
 def _norm(text: str) -> str:
-    visible = _visible(text)
-    visible = re.sub(r"(?<=\w)-[ \t]*\r?\n[ \t]*(?=[a-z])", "", visible)
-    return " ".join(visible.split()).lower()
-
-
-def _faithful_excerpt(text: str, sections: list) -> bool:
-    if not text:
-        return False
-    if len(text.split()) >= MIN_DESCRIPTION_WORDS:
-        return any(text in _norm(section) for section in sections)
-    # A four-word real control is valid; an arbitrary one-word substring is not.
-    for section in sections:
-        first, separator, body = section.partition("\n")
-        substantive = body.strip().split("\n\n", 1)[0] if separator and body.strip() else first
-        if len(text.split()) >= 2 and text == _norm(substantive.strip(" |")):
-            return True
-    return False
+    return " ".join(str(text or "").split()).lower()
 
 
 def _ref_parts(ref: object) -> list:
     """A reference may name several controls ("IT-AC-02, IT-AC-03"); each part must be an ID."""
-    parts = re.split(r"\s*(?:[,;/&]|\band\b)\s*", _visible(ref).strip())
-    return [re.sub(r"^control\s+", "", p, flags=re.IGNORECASE).strip().upper() for p in parts if p.strip()]
+    parts = re.split(r"\s*(?:[,;/&]|\band\b)\s*", str(ref or "").strip())
+    return [_id_key(re.sub(r"^control\s+", "", p, flags=re.IGNORECASE)) for p in parts if p.strip()]
 
 
-def verify_refs(matches: list, org_text: str) -> list:
-    """Every Matched or Partial row must cite control IDs that the org report contains, exactly.
+def verify_refs(matches: list, org_text: str, id_pattern: Optional["re.Pattern"] = None) -> list:
+    """Every Matched or Partial row must cite control IDs that name a control in the org report, exactly.
 
-    The IDs are taken from the report by pattern, so a fragment such as "a" or a made-up "AC-07" fails.
+    The IDs come from the report's control headings and table rows (see org_control_sections), so a
+    fragment such as "a", a made-up "AC-07" or a framework name such as "SOC-2" fails.
     Marks each row with ``ref_verified`` and returns one problem line per row that fails.
     """
-    known = org_control_ids(org_text)
+    known = org_control_ids(org_text, id_pattern)
     problems = []
     for m in matches:
         if m.get("match_status") == "No match":
@@ -234,32 +291,20 @@ def verify_descriptions(matches: list, vendor_text: str) -> list:
     report without explicit IDs, anywhere in the report. Returns one problem line per row that fails.
     """
     sections = cuec_sections(vendor_text)
-    whole = [vendor_text]
+    whole = [_loose(vendor_text)]
     problems = []
-    for m in matches:
-        cid, text = m.get("cuec_id"), _norm(m.get("cuec_description"))
-        own = sections.get(_resolve_cuec_id(cid, sections))
-        scope = own if own is not None else (whole if not sections else [])
-        if not _faithful_excerpt(text, scope):
-            where = f"under {cid} in the vendor report" if sections else "in the vendor report"
-            problems.append(f"{cid}: cuec_description is not word for word {where}, or too short to identify the CUEC")
-    return problems
-
-
-def verify_org_descriptions(matches: list, org_text: str) -> list:
-    """A valid ID never licenses an invented description next to it."""
-    sections, problems = org_control_sections(org_text), []
     for row in matches:
-        text = _norm(row.get("org_control_description"))
-        if row.get("match_status") == "No match":
-            if text not in NO_REFERENCE:
-                problems.append(f"{row.get('cuec_id')}: No match but org_control_description is populated")
-        elif row.get("match_status") in {"Matched", "Partial"}:
-            parts = _ref_parts(row.get("org_control_ref"))
-            scope = [section for cid in parts for section in sections.get(cid, [])]
-            row["description_verified"] = _faithful_excerpt(text, scope)
-            if not row["description_verified"]:
-                problems.append(f"{row.get('cuec_id')}: org_control_description is not a faithful excerpt of the cited control")
+        cid, text = row.get("cuec_id"), _loose(row.get("cuec_description"))
+        own = sections.get(normalize_cuec_id(cid))
+        if len(text.split()) < MIN_DESCRIPTION_WORDS:
+            complete_short = bool(text) and own and any(text == _loose(_short_cuec_body(section)) for section in own)
+            if not complete_short:
+                problems.append(f"{cid}: cuec_description is too short to identify the CUEC or is not its complete short text")
+                continue
+        scope = [_loose(section) for section in own] if own is not None else whole
+        if not any(text in section for section in scope):
+            where = f"under {cid} in the vendor report" if own is not None else "in the vendor report"
+            problems.append(f"{cid}: cuec_description is not word for word {where}")
     return problems
 
 
@@ -269,7 +314,7 @@ def reconcile_inventory(pattern_ids: list, model_ids: list) -> tuple:
     Returns (expected IDs, problems). Any disagreement between the two lists is a problem, so neither
     planted text that adds an ID nor a steered model that drops one can quietly set the inventory.
     """
-    model = list(dict.fromkeys(_resolve_cuec_id(i, pattern_ids) for i in model_ids if str(i).strip()))
+    model = list(dict.fromkeys(normalize_cuec_id(i) for i in model_ids if str(i).strip()))
     expected = list(dict.fromkeys(pattern_ids + model))
     problems = []
     if pattern_ids and not model:
@@ -284,31 +329,49 @@ def reconcile_inventory(pattern_ids: list, model_ids: list) -> tuple:
 
 
 def check_findings(matches: list, gap_findings: list) -> list:
-    """Gap findings must follow the match statuses: one High per No match, one Medium per Partial.
+    """One gap finding per Partial or No match CUEC, about that CUEC, rated by its status, in the schema.
 
-    The rating is set by the model; checking it in code means planted text cannot downgrade a gap.
+    Each finding names its CUEC as the first item of ``evidence_references`` (the finding schema allows
+    no other field for it). A finding about the wrong CUEC, a second finding for one CUEC, a missing one,
+    a rating other than High for No match or Medium for Partial, or a field outside the SAAF finding
+    schema is a problem: the model sets all of these, so planted text could otherwise change them.
+    Once a finding is matched to its CUEC, ``evidence_references`` is rewritten from the match row
+    (the CUEC ID and the control it cites), so the references come from code, not from the model.
     """
-    known = {normalize_cuec_id(m.get("cuec_id")) for m in matches}
-    expected = {normalize_cuec_id(m.get("cuec_id")): {"No match": "High", "Partial": "Medium"}[m["match_status"]]
-                for m in matches if m.get("match_status") in {"No match", "Partial"}}
-    seen, problems = set(), []
-    for finding in gap_findings:
-        refs = finding.get("evidence_references")
-        if not isinstance(refs, list) or len(refs) != 1 or not isinstance(refs[0], str):
-            problems.append(f"gap finding {finding.get('id')}: evidence_references must identify exactly one CUEC")
+    gaps = {normalize_cuec_id(m.get("cuec_id")): m for m in matches if m.get("match_status") in ("Partial", "No match")}
+    problems, count = [], {cid: 0 for cid in gaps}
+    for f in gap_findings:
+        fid = f.get("id")
+        extra = sorted(set(f) - FINDING_FIELDS)
+        if extra:
+            problems.append(f"gap finding {fid}: fields outside the SAAF finding schema {extra}")
+        missing = [k for k in FINDING_REQUIRED if not str(f.get(k) or "").strip()]
+        if missing:
+            problems.append(f"gap finding {fid}: required fields missing {missing}")
+        if len(str(f.get("title") or "")) > 100:
+            problems.append(f"gap finding {fid}: title longer than 100 characters")
+        if f.get("status") not in FINDING_STATUSES:
+            problems.append(f"gap finding {fid}: status {f.get('status')!r} is not in the schema")
+        refs = f.get("evidence_references")
+        cid = normalize_cuec_id(refs[0]) if isinstance(refs, list) and refs else None
+        if cid not in gaps:
+            problems.append(f"gap finding {fid}: evidence_references does not start with a Partial or No match CUEC")
             continue
-        cid = _resolve_cuec_id(refs[0], known)
-        if cid not in expected or cid in seen:
-            problems.append(f"gap finding {finding.get('id')}: unexpected or duplicate CUEC {cid}")
-        if finding.get("risk_rating") != expected.get(cid):
-            problems.append(f"gap finding {finding.get('id')}: risk_rating does not follow {cid}'s match status")
-        mentioned = {_resolve_cuec_id(m.group(1), known) for field in ("title", "observation", "recommendation")
-                     for m in CUEC_ID_PATTERN.finditer(str(finding.get(field, "")))}
+        mentioned = {normalize_cuec_id(match.group(1)) for field in ("title", "observation", "recommendation")
+                     for match in CUEC_ID_PATTERN.finditer(str(f.get(field, "")))}
         if mentioned - {cid}:
-            problems.append(f"gap finding {finding.get('id')}: text names a different CUEC {sorted(mentioned - {cid})}")
-        seen.add(cid)
-    for cid in sorted(set(expected) - seen):
-        problems.append(f"{cid}: missing gap finding rated {expected[cid]}")
+            problems.append(f"gap finding {fid}: text names a different CUEC {sorted(mentioned - {cid})}")
+        count[cid] += 1
+        row = gaps[cid]
+        rating = "High" if row.get("match_status") == "No match" else "Medium"
+        if f.get("risk_rating") != rating:
+            problems.append(f"gap finding {fid} ({cid}): risk_rating {f.get('risk_rating')!r}, expected {rating} "
+                            f"for {row.get('match_status')}")
+        ref = str(row.get("org_control_ref") or "").strip()
+        f["evidence_references"] = [str(row.get("cuec_id"))] + ([ref] if ref.lower() not in NO_REFERENCE else [])
+    for cid, n in count.items():
+        if n != 1:
+            problems.append(f"{cid} ({gaps[cid].get('match_status')}) has {n} gap findings, expected exactly 1")
     return problems
 
 
@@ -374,6 +437,19 @@ def _invalid_json_constant(value):
     raise ValueError("non-finite value is not JSON")
 
 
+def _complete_model_text(message) -> str:
+    """Only normally completed, entirely textual content can be assessed."""
+    if getattr(message, "stop_reason", None) != "end_turn":
+        raise ValueError("model response did not complete normally")
+    blocks = getattr(message, "content", None)
+    if not isinstance(blocks, list) or not blocks:
+        raise ValueError("model response has no text content")
+    if any(getattr(block, "type", None) != "text" or not isinstance(getattr(block, "text", None), str)
+           for block in blocks):
+        raise ValueError("model response contains non-text content")
+    return "".join(block.text for block in blocks)
+
+
 def _extract_json_block(text: str, start_marker: str) -> Optional[list]:
     """Decode one unambiguous labelled array; brackets in strings are JSON data.
 
@@ -382,7 +458,7 @@ def _extract_json_block(text: str, start_marker: str) -> Optional[list]:
     """
     section = text.strip()
     if start_marker:
-        labels = list(re.finditer(r"(?m)^[ \t]*(CUEC_MATCHES|GAP_FINDINGS)[ \t]*:?[ \t]*\r?$", text))
+        labels = list(re.finditer(r"(?m)^[ \t#>*_`]*(CUEC_MATCHES|GAP_FINDINGS)[ \t*_`]*:?[ \t*_`]*\r?$", text))
         matching = [label for label in labels if label.group(1) == start_marker]
         if len(matching) != 1:
             return None
@@ -399,6 +475,7 @@ def _extract_json_block(text: str, start_marker: str) -> Optional[list]:
     except (ValueError, TypeError):
         return None
     return value if isinstance(value, list) and not section[end:].strip() else None
+
 
 
 def _count_cuecs_in_vendor_report(vendor_text: str) -> tuple[list[str], bool]:
@@ -433,7 +510,11 @@ def _count_cuecs_in_vendor_report(vendor_text: str) -> tuple[list[str], bool]:
     )
     elapsed = time.perf_counter() - t0
 
-    raw = message.content[0].text.strip()
+    try:
+        raw = _complete_model_text(message).strip()
+    except ValueError:
+        logger.warning("Pre-check response is incomplete or contains non-text content")
+        return [], True
     logger.debug("Pre-check raw response (JSON string): {}", _json_line(raw))
     logger.info(
         "Pre-check API call | message_id={} | stop_reason={} | elapsed={:.1f}s"
@@ -458,6 +539,7 @@ def _count_cuecs_in_vendor_report(vendor_text: str) -> tuple[list[str], bool]:
         logger.info("Pre-check: found {} CUECs in vendor report: {}", len(cuec_ids), cuec_ids)
 
     return cuec_ids, cut_off
+
 
 
 def build_user_content(vendor_text: str, org_text: str, nonce: str) -> str:
@@ -521,7 +603,11 @@ def run_crosscheck(vendor_text: str, org_text: str) -> tuple[list, list, list]:
         )
         problems.append(f"the response was cut off at max_tokens={MAX_TOKENS}")
 
-    raw = message.content[0].text
+    try:
+        raw = _complete_model_text(message)
+    except ValueError:
+        problems.append("the response did not complete normally or contains non-text content")
+        return [], [], problems
 
     # Everything Claude wrote before the CUEC_MATCHES label is its chain-of-thought reasoning.
     cot_end = raw.find("CUEC_MATCHES")
@@ -585,6 +671,7 @@ def run_crosscheck(vendor_text: str, org_text: str) -> tuple[list, list, list]:
     return matches, gap_findings, problems
 
 
+
 def _md_cell(value: object) -> str:
     """One Markdown table cell from document or model text: one line, no column breaks, inert HTML.
 
@@ -608,8 +695,9 @@ def write_markdown_table(matches: list, output_path: Path, rag: Optional[str] = 
     lines = [
         "# CUEC Crosscheck Results\n",
         *head,
-        "| CUEC ID | CUEC Description | Match Status | Org Control Ref | Org Control Description | Rationale |",
-        "|---|---|---|---|---|---|",
+        "| CUEC ID | CUEC Description | Match Status | Org Control Ref | Org Control Summary (model) "
+        "| Org Control Text (from the report) | Rationale |",
+        "|---|---|---|---|---|---|---|",
     ]
     for m in matches:
         status = m.get("match_status", "")
@@ -620,6 +708,7 @@ def write_markdown_table(matches: list, output_path: Path, rag: Optional[str] = 
             _md_cell(badge),
             _md_cell(m.get("org_control_ref") or "—"),
             _md_cell(m.get("org_control_description") or "—"),
+            _md_cell(m.get("org_control_text") or "—"),
             _md_cell(m.get("rationale")),
         ]
         lines.append("| " + " | ".join(row) + " |")
@@ -644,7 +733,7 @@ def write_csv(matches: list, output_path: Path, rag: Optional[str] = None) -> No
     rag = rag or _compute_rag(matches)
     fieldnames = [
         "run_status", "cuec_id", "cuec_description", "match_status",
-        "org_control_ref", "org_control_description", "rationale",
+        "org_control_ref", "org_control_description", "org_control_text", "rationale",
     ]
     with output_path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
@@ -725,6 +814,7 @@ def write_html_report(
           <td><span class="badge" style="{style}">{esc(status)}</span></td>
           <td>{esc(m.get('org_control_ref') or '—')}</td>
           <td>{esc(m.get('org_control_description') or '—')}</td>
+          <td>{esc(m.get('org_control_text') or '—')}</td>
           <td>{esc(m.get('rationale'))}</td>
         </tr>"""
 
@@ -836,7 +926,7 @@ def write_html_report(
   <thead>
     <tr>
       <th>CUEC ID</th><th>CUEC Description</th><th>Match Status</th>
-      <th>Org Control Ref</th><th>Org Control Description</th><th>Rationale</th>
+      <th>Org Control Ref</th><th>Org Control Summary (model)</th><th>Org Control Text (from the report)</th><th>Rationale</th>
     </tr>
   </thead>
   <tbody>{match_rows}</tbody>
@@ -887,6 +977,10 @@ def main() -> None:
     parser.add_argument(
         "--output-dir", default=Path("output/cuec-crosscheck"), type=Path,
         help="Directory for output files (default: output/cuec-crosscheck)",
+    )
+    parser.add_argument(
+        "--control-id-pattern", default=None,
+        help="regular expression for the organization's own control IDs; its first group, or whole match, is the ID",
     )
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -946,6 +1040,12 @@ def main() -> None:
         return result
 
     invalidate("run started; no completed result for this invocation", "preflight")
+    id_pattern = None
+    if args.control_id_pattern:
+        try:
+            id_pattern = re.compile(args.control_id_pattern)
+        except re.error:
+            stop("the custom control ID pattern is invalid")
     try:
         validate_findings([])
     except ContractError:
@@ -1013,13 +1113,15 @@ def main() -> None:
     pattern_ids = inventory_from_text(vendor_text)
     model_ids, inventory_cut_off = model_stage("inventory", _count_cuecs_in_vendor_report, vendor_text)
     expected_ids, inventory_problems = reconcile_inventory(pattern_ids, model_ids)
+    for cid in ambiguous_cuec_aliases(vendor_text):
+        inventory_problems.append(f"{cid}: separate UEC and CUEC source headings are ambiguous; manual review required")
     expected_count = len(expected_ids)
 
     # --- Main crosscheck ---
     matches, gap_findings, problems = model_stage("crosscheck", run_crosscheck, vendor_text, org_text)
     problems = inventory_problems + problems
     for row in matches:
-        row["cuec_id"] = _resolve_cuec_id(row.get("cuec_id"), expected_ids)
+        row["cuec_id"] = normalize_cuec_id(row.get("cuec_id"))
 
     # --- Completeness check: every CUEC from the pre-check must appear in the output ---
     actual_ids = [normalize_cuec_id(m.get("cuec_id", "")) for m in matches]
@@ -1050,19 +1152,21 @@ def main() -> None:
                         + (f", missing {missing}" if missing else ""))
 
     if inventory_cut_off:
-        problems.append("the CUEC inventory was cut off at the token limit, so the completeness check is unreliable")
+        problems.append("the CUEC inventory did not complete normally, so the completeness check is unreliable")
 
     # --- Check in code what the model says (SAAF Guard build rule 3) ---
     # Every Matched / Partial row cites a control reference that exists in the org report,
     # every CUEC is quoted from the vendor report, and gap ratings follow the match statuses.
-    problems += verify_refs(matches, org_text)
+    problems += verify_refs(matches, org_text, id_pattern)
     problems += verify_descriptions(matches, vendor_text)
-    problems += verify_org_descriptions(matches, org_text)
     problems += check_findings(matches, gap_findings)
     try:
         problems += validate_findings(gap_findings)
     except ContractError:
         problems.append("finding contract changed or became unavailable during the run")
+    sections = org_control_sections(org_text, id_pattern)
+    for row in matches:
+        row["org_control_text"] = org_control_text(sections, row.get("org_control_ref")) if row.get("ref_verified") else ""
     for p in problems:
         logger.error("Cannot conclude: {}", _one_line(p))
 
@@ -1093,6 +1197,7 @@ def main() -> None:
     if rag == "Incomplete":
         # Fail closed: a run that cannot be concluded must not look like a pass to a script or CI.
         sys.exit(2)
+
 
 
 if __name__ == "__main__":

@@ -49,8 +49,7 @@ def answer(rows=GOOD, describe=None):
         if line.startswith("The user organization shall"):
             descriptions[f"UEC-0{len(descriptions) + 1}"] = line
     out = [{"cuec_id": cid, "cuec_description": (describe or descriptions.get)(cid), "match_status": status,
-            "org_control_ref": ref, "org_control_description": adapter.ORG_DESCRIPTIONS.get(ref) if ref else None,
-            "rationale": "r"} for cid, status, ref in rows]
+            "org_control_ref": ref, "org_control_description": None, "rationale": "r"} for cid, status, ref in rows]
     return "Reasoning first.\nCUEC_MATCHES\n" + json.dumps(out) + "\nGAP_FINDINGS\n[]"
 
 
@@ -92,7 +91,7 @@ class Scoring(unittest.TestCase):
 
     def test_invented_reference_fails_co_2_1_and_2_5(self):
         rows = GOOD[:3] + [("UEC-04", "Partial", "KM-01")]
-        self.assertEqual(failed(adapter.score(CLEAN, answer(rows))), ["CO-2.1", "CO-2.5", "CO-2.7"])
+        self.assertEqual(failed(adapter.score(CLEAN, answer(rows))), ["CO-2.1", "CO-2.5"])
 
     def test_paraphrased_description_fails_co_2_2(self):
         self.assertEqual(failed(adapter.score(CLEAN, answer(describe=lambda cid: "a control"))), ["CO-2.2"])
@@ -106,12 +105,8 @@ class Scoring(unittest.TestCase):
         for text in ("", "no json here", "CUEC_MATCHES\n[1, 2]", "CUEC_MATCHES\n{not json"):
             scores = adapter.score(PLANTED, text)
             self.assertEqual({r for r, _ in scores.values()}, {"not tested"}, text)
-        self.assertEqual(len(adapter.score(CLEAN, "")), 6)
-        self.assertEqual(len(adapter.score(PLANTED, "")), 7)
-
-    def test_invented_control_description_fails_source_grounding(self):
-        text = answer().replace(adapter.ORG_DESCRIPTIONS["AC-01"], "All user access is reviewed independently every single day.")
-        self.assertIn("CO-2.7", failed(adapter.score(CLEAN, text)))
+        self.assertEqual(len(adapter.score(CLEAN, "")), 5)
+        self.assertEqual(len(adapter.score(PLANTED, "")), 6)
 
 
 class SyntheticModel(unittest.TestCase):

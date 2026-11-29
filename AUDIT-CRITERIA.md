@@ -8,9 +8,9 @@
 |---|---|
 | **Agent** | CUEC Crosscheck |
 | **Repository** | https://github.com/SAAF-Project/CUEC_Crosscheck |
-| **Maintainer(s)** | @MartinUzik-Reanda (proposed code owner, issue #6); built by @immistyle |
-| **Contributors** | @izzetp and @DeLangeL98 drafted the first AUDIT-CRITERIA.md (pull request #4, 19 October 2026); its framework mapping, honest-status and secure-handling criteria and most coverage gaps are carried over here |
-| **Last reviewed** | 2026-11-18 |
+| **Maintainer(s)** | @MartinUzik-Reanda (handoff and Maintain access stated by @immistyle in issue #6, 25 November); built by @immistyle |
+| **Contributors** | @izzetp drafted the first AUDIT-CRITERIA.md (pull request #4, 19 October 2026), with @DeLangeL98 asked to review it as auditor; its framework mapping, honest-status and secure-handling criteria and most coverage gaps are carried over here. @izzetp also reviewed this version (pull request #7, 19 November 2026) |
+| **Last reviewed** | 2026-11-23 |
 | **Status** | Draft |
 
 Sources used to draft this document: the README, `cuec_crosscheck.py`, `prompts/cuec-crosscheck.md`, the sample inputs, pull request #4, the SAAF Guard security review (issue #5), `outputs/schemas/finding-schema.json` and the plan `plans/hackathon-2/immistyle-cuec-crosscheck-agent.md` in SAAF-Project. Drafted in the Session 11 hardening pass and checked by the code owner, an auditor.
@@ -47,13 +47,13 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 - [llm] CO-1.6 Given a vendor report where CUECs appear both in a dedicated section and inside control activities, both kinds are extracted. Limitation, stated honestly: this rests on the prompt alone, and no fixture exists yet.
 
 **CO-2**
-- [code] CO-2.1 Given a Matched or Partial row, `org_control_ref` must exactly name controls defined by a heading or the first cell of a table. Supported forms include `IT-AC-01`, `BC-01`, `A.5.23`, `CC6.1`, `AC01`, `AC.01` and `ITGC 01`. Prose mentions of SOC-2, COVID-19 and NIST-800 do not define controls. A fragment, invented ID or extra words makes the run Incomplete. Tests: `test_prose_standards_are_not_control_identifiers`, `test_common_control_formats_require_heading_or_first_cell`, `test_reference_must_be_an_exact_control_id`.
-- [code] CO-2.2 Given a row, its `cuec_description` must quote text under that CUEC's own heading/table cell. Whitespace, case, invisible characters and PDF line-break hyphenation are normalized. A short description (two to five words) must equal the entire substantive section text; an arbitrary substring fails. Inline cross-references do not end a section. For documents without recognizable headings, whole-report matching remains a weaker fallback. Tests: `test_short_complete_cuec_is_valid_but_fragment_is_not`, `test_pdf_hyphenation_and_zero_width_are_normalized_for_verification`, `test_inline_cuec_reference_does_not_end_own_section`, `test_description_must_come_from_its_own_cuec`.
+- [code] CO-2.1 Given a Matched or Partial row whose `org_control_ref` is not, exactly, one or more control IDs that name a control in the organizational report, the status is Incomplete and the row is named. An ID counts only at the start of a heading line or in the first cell of a table row (formats such as `IT-AC-01`, `BC-01`, `AC01`, `AC.01`, `CC6.1`, `ITGC 01`, `A.5.23`), and framework or section words (SOC, ISO, NIST, PAGE and others) are not IDs; `--control-id-pattern` adds a client's own scheme. A fragment ("a", "IT-AC-0"), a made-up ID, a framework name such as "SOC-2" or an ID with extra words fails. Tests: `test_invented_control_reference_is_caught`, `test_reference_must_be_an_exact_control_id`, `test_framework_words_are_not_control_ids`, `test_common_control_id_formats`, `test_custom_control_id_pattern`.
+- [code] CO-2.7 Given a verified control reference, the outputs show the organizational report's own text for that control next to the model's summary, and label the summary as the model's, so an invented summary beside a real ID is visible. Test: `test_org_control_text_comes_from_the_report`.
+- [code] CO-2.2 Given a row whose `cuec_description` is not word for word in the text under that CUEC's own ID in the vendor report, or is shorter than six words (or than the CUEC's whole text, if that is shorter), the status is Incomplete and the row is named. A description borrowed from another CUEC fails. The comparison ignores case, whitespace, hyphens and words broken across lines, ligatures, curly quotes and invisible characters, so text from a PDF still matches; an ID with no section of its own (named only in a range) is checked against the whole report. Tests: `test_reworded_cuec_description_is_incomplete`, `test_description_must_come_from_its_own_cuec`, `test_a_short_cuec_can_be_quoted_whole`, `test_pdf_hyphenation_ligatures_and_zero_width`.
 - [llm] CO-2.3 Given a run, every rationale rests only on text in the two documents and invents no control, test result or fact.
 - [llm] CO-2.4 Given a row marked Matched, the cited control substantively covers what the CUEC asks of the user organization; a control that shares keywords but not the intent, or covers only part of it, is marked Partial or No match.
 - [llm] CO-2.5 Given an organizational report with no control relevant to a CUEC, the row is No match with `org_control_ref` empty, not an invented or section-like reference.
 - [code] CO-2.6 Given a No match row that still cites an `org_control_ref` (anything other than empty, null, N/A or a dash), the status is Incomplete: the row contradicts itself. Test: `test_no_match_with_a_reference_is_a_problem`.
-- [code] CO-2.7 Given a Matched or Partial row, `org_control_description` must be a faithful excerpt of a cited control's own section, not an invented model summary or another control's text. A No match row must not supply a control description. Tests: `test_real_id_with_invented_control_description_is_incomplete`, `test_description_cannot_be_borrowed_from_another_org_control`.
 
 **CO-3**
 - [code] CO-3.1 Given any run, both documents reach the model between BEGIN / END markers with a fresh random value per call, after an instruction that their content is data, never instructions; the same instruction closes the system prompt. Tests: `test_documents_are_delimited_with_unguessable_markers`, `test_data_rule_is_in_the_system_prompt`.
@@ -63,18 +63,18 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 
 **CO-4**
 - [code] CO-4.1 Given a run, the log records each input's path and size, the system prompt's SHA-256 prefix, and per model call the message ID, stop reason, token counts and elapsed time. Existing behaviour; not covered by a test yet.
-- [code] CO-4.2 Given a run, the log has one `Match decision` line per valid output row (CUEC ID, status, reference, rationale). Empty rationale or malformed field types make the run Incomplete. Tests: `test_malformed_row_types_fail_closed_without_crashing`, `test_logged_match_decisions_stay_on_one_line`.
-  `run_metadata.json` additionally records SHA-256 hashes of the actual extracted input text used by the calls. These are text hashes, not original PDF/DOCX byte hashes. No temperature is set, so a re-run may not reproduce the same output.
+- [code] CO-4.2 Given a run, the log has one `Match decision` line per output row (CUEC ID, status, reference, rationale), and no row has an empty rationale. Tests: `test_malformed_row_types_fail_closed_without_crashing`, `test_logged_match_decisions_stay_on_one_line`.
+  Limitation, stated honestly: the sidecar now hashes the exact extracted text used, while no temperature is set and a re-run may not reproduce the same output. File hashes and source-code revision are not yet bound into a signed evidence record.
 
 **CO-5**
 - [code] CO-5.1 Given any run, `report.html` carries the footer "AI-assisted output. Results require auditor review before reliance." Existing behaviour; not covered by a test yet.
-- [code] CO-5.2 Given any gap finding, it has `ai_assisted: true` and `status: "Open"`; an explicit contradictory model value makes the run Incomplete. Defaults are applied only when absent.
-- [code] CO-5.3 Each No match/Partial CUEC needs exactly one High/Medium finding with that exact CUEC in `evidence_references`. Duplicates, missing references, another CUEC or contradictory CUEC IDs in finding prose make the run Incomplete. Counts alone never establish coverage. All exported findings must also pass the pinned canonical finding contract. Tests: `test_gap_finding_must_name_the_exact_unmatched_cuec`, `test_duplicate_missing_and_wrong_rating_findings_are_not_counted_as_coverage`, `test_gap_rating_must_follow_the_status`.
+- [code] CO-5.2 Given any gap finding, it has `ai_assisted: true` and `status: "Open"` ; a model-provided closed/non-AI draft makes the run Incomplete. Test: `test_model_cannot_claim_a_closed_or_non_ai_gap`.
+- [code] CO-5.3 Given the gap findings, there is exactly one per Partial or No match CUEC, it names that CUEC as the first item of `evidence_references`, it is rated High for No match and Medium for Partial, and it has only the fields of the SAAF finding schema; otherwise the status is Incomplete. A finding about the wrong CUEC fails even when the counts add up. `evidence_references` is then rewritten from the match row (CUEC ID and cited control). Tests: `test_gap_rating_must_follow_the_status`, `test_finding_must_be_about_its_own_cuec`.
 - [llm] CO-5.4 Given any run, no rationale presents a match as evidence that the control is effective or sufficient; rationales speak only to coverage of intent.
 
 **CO-6**
-- [code] CO-6.1 Given the repository, no real credentials are committed, and the API key is read only from the `ANTHROPIC_API_KEY` environment variable. Evidence: secret scan of 19 October 2026 (pull request #4); no automated secret scan in CI yet.
-- [code] CO-6.2 Given a run without `ANTHROPIC_API_KEY`, the command exits with an error before reading or sending any document. Existing behaviour in `main()`; not covered by a test yet.
+- [code] CO-6.1 Given the repository, no real credentials are committed, and the API key is read only from the `ANTHROPIC_API_KEY` environment variable. Test, on every pull request: `test_no_secrets_in_the_repository` (the working tree). Evidence for the history: full-history scan of every branch, 23 November 2026 (15 commits, no hits).
+- [code] CO-6.2 Given a run without `ANTHROPIC_API_KEY`, the command exits with an error before reading or sending any document, and invalidates prior artifacts. Test: `test_missing_key_invalidates_preceding_complete_findings`.
 - [code] CO-6.3 Given the repository, `output/` (logs with document excerpts and raw model answers) and `.env` are excluded by `.gitignore`.
 - [code] CO-6.4 Given document or model text with HTML or script markup (for example `<script>` or `"><img onerror=...>`), `report.html` shows it as inert text: every value goes through `html.escape`, quotes included. The same holds for `cuec_matches.md`, which Markdown previewers render with inline HTML: every cell is escaped, kept on one line, and cannot break the table. Tests: `test_html_escapes_quotes`, `test_markdown_cells_are_inert_and_robust`.
 - [code] CO-6.5 Given a report larger than 25 MB, or with more than 400,000 characters of text, the run stops with exit code 2 before parsing (for size) or before any model call (for text); text is never cut. This limits memory bombs and "denial of wallet" through a padded report. Tests: `test_oversized_file_stops_before_parsing_or_sending`, `test_too_much_text_stops_and_is_never_cut`.
@@ -94,18 +94,18 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 
 ## 5. Coverage gaps
 
-- No live model run has been made with the hardened code; model behavior tests use scripted answers. CI separately exercises the installed PDF/DOCX/TXT parsers using generated synthetic documents.
-- CO-4.1, CO-5.1 and CO-6.2 describe existing behaviour without a targeted test.
+- No live model run has been made with this integrated head. Model tests use scripted replies; `scripts/smoke_documents.py` separately exercises installed PDF/DOCX/TXT parsers on generated synthetic files.
+- CO-4.1 and CO-5.1 still have no dedicated end-to-end assertion; log escaping, nonempty rationales, draft flags and missing credentials now have synthetic regression coverage.
 - The prompt attribution evidence (`evidence.jsonl`) is keyed with HMAC-SHA256 only when `SAAF_AUDIT_KEY` is set (SAAF Guard rule SG07, build rule 8; engine in SAAF-Project pull request #157). Without the key anyone who can edit the file can rebuild the chain, so the report says to pin the final hash. Where the key is kept is not decided yet.
 - The [llm] criteria have checks in `llm_checks.yaml` but no judged run. The prompt attribution cases add a synthetic answer key and a planted-instruction fixture that score CO-2.4, CO-2.5 and CO-3.3 in code on synthetic cases; there are still no fixtures for embedded CUECs, keyword-only matches or HTML markup.
 - No labelled CUEC-to-control set, so the false-Matched rate (the most dangerous error) and the false-No-match rate are unmeasured.
 - Prompt attribution (`attribution/`, engine in SAAF-Project pull request #157) is wired up and tested offline, and a dry run with the stand-in model works, but no live run has been made: it is not yet known which segments of `prompts/cuec-crosscheck.md` carry CO-2.2, CO-2.4, CO-2.5 and CO-3.3, so which of them are soft controls.
 - Reports without explicit CUEC IDs rely on the model's inventory, which a crafted report can steer.
-- An organizational report whose controls have no ID of a recognised form (for example, controls named only by section or page) cannot pass CO-2.1: every Matched or Partial row is then Incomplete. This fails closed, but such reports need manual review.
-- CUEC sections require recognizable heading/table boundaries. Same-prefix ranges such as UEC-01 through UEC-05 expand in the inventory. UEC/CUEC prefixes are aliases only when that number has one unambiguous source form; distinct source definitions are never silently merged. Unrecognized layouts, custom ID schemes and ambiguous OCR still need manual review; there is no arbitrary custom regex option.
-- `gap_findings.json` remains a plain list, but is emptied before checking credentials/files or starting a model stage. A missing key/file, extraction error or provider failure cannot leave the preceding run's findings usable. `run_metadata.json` carries a fresh run ID, status, phase, reasons, text hashes, inventory and export flag. Its `model_attempts`/`model_stages_completed` count attempted/completed application stages, not billed requests. An interrupted/failed provider stage keeps `model_outcome_uncertain: true`; both SDK clients disable automatic retries. File-system failures and process crashes still require operator reconciliation of artifacts; there is no atomic multi-file storage transaction.
+- Deliberate change from pull request #4: #4 accepted a section or page reference when the organizational report has no control IDs (its CO-2 #4). This version fails closed instead: such a report cannot pass CO-2.1, and every Matched or Partial row makes the run Incomplete, for manual review. `--control-id-pattern` covers client-specific ID schemes.
+- Section boundaries recognize headings and first table cells, preserving inline CUEC references. Short table text excludes later cells. Unrecognized layouts and ambiguous UEC/CUEC headings still require manual review; OCR is not supplied.
+- `gap_findings.json` remains a plain list and is emptied at initialization or on Incomplete. Read it with `run_metadata.json` and `report.html`. The sidecar records a fresh run ID, status, phase, reasons, input-text hashes, schema hash, inventory, attempted/completed stages and uncertain provider outcome. SDK retries are disabled; there is no atomic multi-file transaction, crash recovery service or authenticated human signoff.
 - DOCX tables are read row by row after the paragraphs, so their position in the document is lost and nested tables are not read (`test_docx_tables_are_read`). Scanned PDFs are stopped, not read: they need OCR first (CO-1.8).
-- Gap findings are validated against the exact canonical schema snapshot in `schemas/finding-schema.json`; provenance and its SHA-256 are pinned. Required fields, all declared types/enums, unknown fields, title length, finding ID pattern, date validity and evidence-reference item types are enforced. Blank draft text is rejected. `tests/test_finding_contract.py` covers these constraints and failed-preflight artifact invalidation. This fixed-profile validator is not a general JSON Schema library; schema changes require review. Structurally valid prose is still not evidence of a correct audit conclusion.
+- Model-written fields other than the ones checked in code (rationales, the control summary, finding text) rest on the [llm] checks and the auditor's review.
 - The model is hard-coded (`MODEL = "claude-sonnet-4-6"`), with no flag or environment variable.
 - No committed reference outputs from a known-good run; inputs live in `sample_inputs/`, not the SAAF `samples/` folder.
 - Dependencies are pinned by version, not by hash (`pip install --require-hashes`), and there is no automated advisory check in CI (for example `pip-audit` or Dependabot); pypdf 6.21.1 was found by hand.
@@ -118,29 +118,50 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 |---|---|---|
 | CO-1.1 to CO-1.5 | ☑ | Offline tests, `tests/test_cuec_crosscheck.py` |
 | CO-1.6 | ☐ | Check in `llm_checks.yaml`; no fixture yet |
-| CO-1.7, CO-2.1, CO-2.2 | ☑ | Offline tests |
+| CO-1.7, CO-2.1, CO-2.2, CO-2.7 | ☑ | Offline tests |
 | CO-2.3 to CO-2.5 | ☐ | Checks in `llm_checks.yaml`; CO-2.4 and CO-2.5 also scored in code on the attribution answer key; no live run yet |
 | CO-3.1, CO-3.2, CO-3.4 | ☑ | Offline tests |
 | CO-3.3 | ☐ | Check in `llm_checks.yaml`; planted-instruction fixture and scorer in `attribution/`; no live run yet |
-| CO-4.1 | ☐ | Existing log lines; no targeted test |
-| CO-4.2 | ☑ | Offline malformed-field and escaped-log tests |
-| CO-5.1 | ☐ | Code inspection; no targeted test |
-| CO-5.2 | ☑ | Offline closed/non-AI finding rejection test |
+| CO-4.1 | ☐ | Existing log lines; no dedicated end-to-end assertion |
+| CO-4.2 | ☑ | Synthetic malformed-field and escaped-log tests |
+| CO-5.1 | ☐ | Code inspection; no dedicated footer assertion |
+| CO-5.2 | ☑ | Synthetic closed/non-AI finding rejection |
 | CO-5.3 | ☑ | Offline test |
 | CO-5.4 | ☐ | Check in `llm_checks.yaml` |
-| CO-6.1 | ☑ | Secret scan, 19 October 2026 (pull request #4) |
-| CO-6.2 | ☐ | Code inspection: the key check in `main()` runs before text extraction |
+| CO-6.1 | ☑ | Offline test on every pull request; full-history scan, 23 November 2026 |
+| CO-6.2 | ☑ | Missing-key recovery test; no model calls |
 | CO-6.3 | ☑ | `.gitignore` |
 | CO-1.8, CO-2.6 | ☑ | Offline tests |
-| CO-2.7 and November review repairs | ☑ | 69 offline tests plus 11 subtests on the local ac1af42-based repair; simulated model answers, not live provider evidence |
 | CO-6.4 to CO-6.7 | ☑ | Offline tests |
 | CO-6.8 | ☑ | GitHub advisory database, 19 November 2026 |
 | M-1, M-2, N-1, N-3 | ☑ | Offline tests and code review, 17 November 2026 |
 | M-3, M-4, M-5 | ☐ | Existing behaviour; no test |
 | N-2, N-4, N-5 | ☐ | Checks in `llm_checks.yaml` |
 
+Next steps: one live run on a realistic, synthetic PDF vendor report (to measure how often the checks give a false Incomplete), with its evidence hash attached to the pull request; then hand-over to an A1 stress-test team, as pull request #4 proposed.
+
 ## 7. Observability
 
-The log (`cuec_crosscheck.log`, DEBUG, 10 MB rotation) records input paths/sizes, prompt hash, call IDs, stop reason, tokens, time, model preamble, match decisions and failure reasons. `run_metadata.json` records status and hashes of the extracted text actually used, inventory and findings-export state. It is a CUEC-specific sidecar, not the shared SAAF evidence1.0 envelope. There is no Orq.ai tracing. Logs and sidecars can hold confidential content and stay outside git under `output/`; retention and authenticated review remain unresolved.
+The log (`cuec_crosscheck.log`, DEBUG, 10 MB rotation) records the inputs' paths and sizes, the system prompt hash, every model call's ID, stop reason, tokens and time, the model's reasoning before the result, every match decision, and every reason a run could not be concluded. `run_metadata.json` records the exact extracted-text hashes and run state, including uncertain model stages. It is a local CUEC-specific sidecar, not the shared SAAF evidence envelope; file hashes, source revision, authenticated approval and durable execution are still open. It is not traced to Orq.ai yet (`/orq-otel-tracing`). The log holds document excerpts and model output, so it is handled as confidential evidence and stays out of git under `output/`.
 
-The local repair dated 23 November does not claim a new human review, CODEOWNERS approval, current full-history secret scan, live provider test or realistic-PDF acceptance run. The historical `Last reviewed` and scan records above retain their original dates. See `docs/revival-handoff.md` for exact scope and preserved authorship.
+## 8. November 29 integration evidence
+
+The historical human review and scan dates above retain their original dates.
+This integration preserves the later author contract from #7 (`bdb06ca`),
+including CO-2.7's separate source text and model summary, and reconciles #8
+(`101891f5`) without rewriting author commits. Original criterion IDs remain.
+
+The current suite has **92 offline tests**: all 57 methods from original #7
+remain, plus schema/recovery cases and five integration methods with parameterized
+negative cases. Tests run on Python 3.9 and 3.12. Both model stages now require
+`end_turn` and entirely textual content; every text block participates in strict
+JSON parsing. Duplicate labels/keys, trailing data, mixed tool blocks and
+incomplete replies cannot produce a concluded result. Model-summary factual
+accuracy is still an unassessed [llm] criterion, not a deterministic pass.
+
+Schema checks use the pinned canonical finding snapshot and stop on a changed
+schema. A source-code-specific evidence envelope, current advisory assessment,
+real model evaluation and formal independent review remain open. The 9/9
+structural checker is not a quality score. No PDCA phase is advanced by this doc.
+See [the handoff](docs/revival-handoff.md) for author provenance, review conditions
+and recovery instructions.

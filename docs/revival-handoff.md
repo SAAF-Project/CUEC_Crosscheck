@@ -1,60 +1,70 @@
-# CUEC revival review handoff, 23 November 2026
+# CUEC author-review integration — 29 November 2026
 
-Local branch `codex/saaf-2027-cuec` starts from the existing PR #7 head
-`ac1af420d4e0ff36ae4504e13499948a619dfeac`. All original commits and author/coauthor
-records are preserved, including MartinUzik-Reanda's implementation and izzetp's
-criteria contribution. This repair is an append-only update of the existing contribution, not a replacement
-implementation or an approval. Original history and credit remain intact. No merge,
-closure, owner acceptance or live provider run is implied.
+This append-only integration combines PR #8 (`101891f5dab69e177a714f54db73001c35775896`)
+with the later original PR #7 (`bdb06ca01074e2015fae694ef4a7bf0a90edc3d2`).
+Their common ancestor is `ac1af420d4e0ff36ae4504e13499948a619dfeac`.
+All source commits, Martin Uzik's implementation, immistyle's original code and
+izzetp's criteria credit remain in history. No source PR is closed by this work.
 
-Read review sources: immistyle's CHANGES_REQUESTED review of 19 November and
-izzetp's issue comment `7024287670` on the same date. This handoff does not assert
-that DeLangeL98 approved PR #4; where review evidence is absent, the safe wording
-is “drafted with DeLangeL98 as auditor,” pending confirmation by the people involved.
+The later author's control-ID formats and custom-pattern option, normalized
+UEC/CUEC family, source-text column, labelled model summary and code-rewritten
+finding references are preserved. Original CO-2.7 remains a source-display check;
+#8's differing strict-summary proposal is superseded. Attribution uses the
+original author's scoring contract and remains synthetic plumbing, not a claim
+of real-model accuracy. The prompt remains byte-identical to #7.
 
-Implemented and reproduced in tests:
+From #8 this keeps pinned-schema validation, strict duplicate-key/label parsing,
+per-run status and exact extracted-text hashes, stale-output invalidation before
+preflight, disabled SDK retries and uncertain provider outcome recording, plus
+actual PDF/DOCX/TXT parser smoke tests. Added regressions cover short table
+controls, inline references, distinct alias headings, source-field spoofing and
+complete typed-text model content. Known old syntax such as bold/fenced labels
+continues to work; a second conflicting label is rejected.
 
-- Control references are recognized only in headings/first table cells. Prose
-  standards such as SOC-2/NIST-800/COVID-19 do not become invented control IDs.
-  Common compact, dotted and spaced formats are covered.
-- Organizational descriptions must be source excerpts under the cited control.
-  A genuine ID beside invented text no longer appears verified.
-- Each gap finding binds to exactly one actual Partial/No match CUEC with the
-  correct risk; duplicate, missing and unrelated findings fail closed.
-- JSON uses a proper decoder, separate unique labels and explicit shape checks.
-  String brackets, escaped quotes and prose mentions no longer confuse parsing;
-  missing GAP_FINDINGS cannot silently reuse CUEC_MATCHES.
-- Short complete CUECs, hyphenated PDF-extracted text, invisible characters,
-  inline cross-references, ranges and unambiguous UEC/CUEC aliases are covered.
-- Incomplete runs export no gap findings, and overwrite the findings file with
-  an empty list to avoid stale prior output. A status sidecar records reasons and
-  SHA-256 hashes of the exact extracted input text, not a later read of the files.
-- Initialization invalidates earlier output before file/key checks. Existing
-  complete findings cannot survive a missing credential/file or provider failure.
-  Every invocation has a fresh run ID; attempted/completed model stages and an
-  uncertain provider outcome are persisted before calls. Inventory/crosscheck
-  exceptions stop without resubmission; SDK automatic retries are disabled.
-- The attribution scorer uses the new source-description check. Its stand-in
-  model remains explicitly synthetic. CI's “Proof Run” label was corrected.
+## Review conditions and chronology
 
-Validation: `python -B -m unittest discover -s tests -q` runs 78 offline tests
-with additional parameterized subcases and scripted model/logging stand-ins.
-They pass on Python 3.9 without installed SDKs and in an isolated Python 3.12
-environment with the original pinned requirements installed. `pip check` and
-real PDF/DOCX/TXT synthetic parser smoke also pass. No credentials or model
-network calls are used. `scripts/check_standards.py` still reports the existing nine standards
-and ten LLM-check definitions. That structural result is not functional maturity
-or evidence that the ten LLM checks have passed. `git diff --check` passed.
+- November 24: immistyle approved the code at #7's `bdb06ca`, while explicitly
+  asking for green CI, a live-run evidence hash and Mathijs's CODEOWNERS decision.
+- November 25: in [issue #6](https://github.com/SAAF-Project/CUEC_Crosscheck/issues/6#issuecomment-7174622641),
+  immistyle states that Martin receives Maintain access and code ownership,
+  requires green CI before #7 merges, and lists the live run as a follow-up.
+  The same comment asks to retain #8's schema, retry, output-clearing and parser
+  improvements and reconcile the summary/source approach.
+- The author's fork head has no recorded CI runs when checked on November 29.
+  This integration can provide synthetic CI evidence for its exact head, not
+  retroactive evidence that #7 already ran.
+- No live API request or paid evaluation was made by this work. No separate
+  Mathijs confirmation, human approval of this new diff, or waiver of either
+  dated review is invented. Original reviewers/maintainers decide the remaining
+  acceptance conditions before integration. There is no automatic merge.
 
-Remaining release work: human re-review of this diff, CODEOWNERS mandate decision
-by the authorized maintainer, a current reviewed
-secret/advisory scan, and an explicitly authorized bounded live run on realistic
-synthetic PDF/DOCX data with the pinned dependencies. No live budget was spent or
-invented. Section/page-only control references remain deliberately unsupported;
-custom layouts/OCR can still produce Incomplete. The runtime has no authenticated
-human signoff, tenant isolation or real-data approval from this repair.
+## Reproduction and limits
 
-After the original maintainers accept and merge the repaired #7, they can decide
-whether #4 is superseded. Do not close #4 merely because this local repair exists.
+Run `python -m unittest discover -s tests -q` for 92 synthetic tests; all 57
+original #7 methods are retained. Tests pass on Python 3.9 and 3.12.
+Install the existing pinned `requirements.txt` in an isolated environment, run
+`python -m pip check`, then `python scripts/smoke_documents.py` to exercise real
+parsers with generated documents. `python scripts/check_standards.py` measures
+nine structural standards and ten LLM-check definitions; it does not execute
+those evaluations or establish pilot readiness.
 
-The final repair also includes the pinned canonical finding schema and an offline validator for its exact vocabulary, duplicate-JSON-key rejection, preflight schema integrity checks and nine new contract tests. A separate CI smoke exercises real installed PDF/DOCX/TXT parsers using generated synthetic inputs. Structural nine-file presence remains separate from human review, model evaluations and actual production readiness.
+The model/provider remain unchanged. No implicit fallback or retry is added.
+Real-model matching, injection resistance, document-processing legality,
+retention, budget enforcement, authenticated review and robust crash recovery
+remain open. `agent.yaml` stays `building`; selected paths are operator inputs,
+while document content is untrusted. A fresh log sidecar is not a signed,
+source-version-bound evidence record.
+
+## Validation and rollback
+
+A complete Git bundle was verified before the merge, restored into a separate
+checkout and checked with `git fsck --full --strict`. Private evidence retains
+source/base/head/tree, bundle hash, test outputs and a merge-revert rehearsal.
+Keep it at least until 8 March 2027. Revert the eventual integration merge with
+`git revert -m 1 <merge-commit>` only after checking later changes; no force-push,
+history rewrite, source-branch deletion or repository archiving is required.
+
+Thank you for your contribution. In preparation for the SAAF symposium on
+8 December 2026, this follow-up was prepared without prior individual
+coordination, preserves the original contribution and keeps validation and
+remaining acceptance work explicit in PR #8 and this handoff.

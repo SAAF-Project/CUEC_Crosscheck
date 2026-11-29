@@ -21,8 +21,8 @@ Your tasks:
    - `cuec_id`: the reference number or identifier from the vendor report (e.g. "UEC-01"); if none is present, assign a sequential number (UEC-01, UEC-02, ...)
    - `cuec_description`: the CUEC description exactly as stated in the vendor report
    - `match_status`: one of "Matched", "Partial", "No match"
-   - `org_control_ref`: the exact control ID from a control heading or first table cell in the organizational report; section/page references cannot be verified automatically; use null if no match
-   - `org_control_description`: a verbatim excerpt from that cited control's own section, not a summary or invented description; use null if no match
+   - `org_control_ref`: the specific control reference from the organizational report (control ID, section, or page); use null if no match
+   - `org_control_description`: a brief description of the matching organizational control; use null if no match
    - `rationale`: 1–2 sentences explaining why this is a match, a partial match, or why no match was found
 4. After the JSON array, output a separate JSON array of gap findings for all CUECs with match_status "No match" or "Partial", conforming to the SAAF finding schema:
    - `id`: sequential finding ID (F-01, F-02, ...)
@@ -31,9 +31,7 @@ Your tasks:
    - `control_objective`: the applicable standard (ISAE 3402 / SOC 2)
    - `observation`: factual description of the gap
    - `recommendation`: specific remediation action
-   - `evidence_references`: a list with exactly the CUEC ID this finding addresses; produce exactly one finding per Partial or No match CUEC
-   - `status`: "Open"
-   - `ai_assisted`: true
+   - `evidence_references`: a list whose first item is the `cuec_id` of the CUEC this finding is about (exactly one finding per CUEC with match_status "No match" or "Partial")
 
 Be precise with references. Never fabricate control identifiers or section numbers. If a reference is not explicitly stated in the document, say so.
 Never include real personal data, credentials, or confidential audit evidence in your output.

@@ -52,4 +52,4 @@ jobs:
         # written into the footer of report.html; the agent never contacts it.
         run: >-
           python -I .saaf-customs/saaf-customs/skills/saaf-customs/scripts/customs.py scan target --out customs-report
-          --repo-name CUEC_Crosscheck --team "CUEC Crosscheck" --allow-host api.anthropic.com --allow-host saafproject.com
+          --repo-name CUEC_Crosscheck --team "CUEC_Crosscheck CI" --allow-host api.anthropic.com --allow-host saafproject.com
