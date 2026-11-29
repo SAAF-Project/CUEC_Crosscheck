@@ -1,0 +1,55 @@
+name: SAAF standards
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  standards:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Actions pinned to the same commits as SAAF-Project/agent-template.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
+        with:
+          python-version: "3.12"
+      - name: Install pinned dependencies
+        run: pip install -r requirements.txt
+      - name: Tests (no key, synthetic inputs)
+        run: python -m unittest discover -s tests -v
+      - name: Real PDF, DOCX and TXT parsers (generated synthetic documents; no model)
+        run: python scripts/smoke_documents.py
+      - name: The nine standards
+        run: python scripts/check_standards.py
+
+  guard:
+    # The Session 10 guard (standard 8): SAAF Customs, pinned to a reviewed commit. Fails on BLOCK.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          path: target
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: SAAF-Project/saaf-customs
+          ref: 820571591e74bf88e9bec23c318edf47a66b0a6c
+          path: .saaf-customs
+          persist-credentials: false
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
+        with:
+          python-version: "3.12"
+      - name: SAAF Customs scan
+        # Declared hosts: api.anthropic.com is the only network call. saafproject.com is a link
+        # written into the footer of report.html; the agent never contacts it.
+        run: >-
+          python -I .saaf-customs/saaf-customs/skills/saaf-customs/scripts/customs.py scan target --out customs-report
+          --repo-name CUEC_Crosscheck --team "CUEC_Crosscheck CI" --allow-host api.anthropic.com --allow-host saafproject.com

@@ -36,7 +36,7 @@ The console shows INFO-level progress. The log file captures everything at DEBUG
 
 ## Supported input formats
 
-PDF, DOCX, TXT
+PDF, DOCX, TXT. From a DOCX, both the paragraphs and the tables are read (control matrices often sit in Word tables). A scanned PDF has no text to read: the run stops before calling the model and asks for OCR first.
 
 ## Setup
 
@@ -72,15 +72,17 @@ python3 cuec_crosscheck.py \
 | `report.html` | HTML | RAG status banner, stats, and full match table — open in browser |
 | `cuec_matches.md` | Markdown | Full match table for review or documentation |
 | `cuec_matches.csv` | CSV | Import into Google Sheets / Excel |
-| `gap_findings.json` | JSON | Structured gap findings (SAAF finding schema) |
+| `gap_findings.json` | JSON | Draft findings validated against the pinned SAAF schema; empty on Incomplete |
+| `run_metadata.json` | JSON | Fresh run ID, status, reasons, exact extracted-text hashes, inventory and uncertain model-stage state |
 | `cuec_crosscheck.log` | Text | Full audit log incl. CoT reasoning (DEBUG) |
 
 ## RAG status
 
-The HTML report shows an overall Red / Amber / Green status:
+The HTML report shows an overall Red / Amber / Green status, or Incomplete when the run cannot support a verdict:
 
 | Status | Condition |
 |---|---|
+| Incomplete | Unable to conclude: no matches could be parsed, a status outside Matched / Partial / No match, a cut-off answer, a failed or skipped completeness check, or a matched control reference that does not appear in the organizational report. The reasons are listed in the banner and the log, and the command exits with code 2 |
 | Red | One or more CUECs have no matching organizational control |
 | Amber | One or more CUECs are only partially covered |
 | Green | All CUECs are matched to organizational controls |
@@ -114,6 +116,66 @@ The HTML report shows an overall Red / Amber / Green status:
 - Do not submit real client names, personal data, or sensitive financial figures to the API. Use anonymised or synthetic documents for testing.
 - AI-assisted output. Results require auditor review before reliance.
 
+## Guardrails
+
+- **Fail closed.** A run that cannot be concluded is reported as Incomplete with its reasons, never as Green.
+- **Documents are data.** Both reports are sent between BEGIN / END markers carrying a random value per call, with an instruction that their content is data, never instructions. A vendor report cannot close the markers or pose as the organizational report.
+- **Two inventories that must agree.** CUEC IDs (`UEC-01`, `UEC01`, `CUEC 3`, `UCC-12`) are found by pattern anywhere in a line, table cells included, and normalised to one form (`UEC-01`). The model lists the CUECs too. The completeness check uses the union of both lists, and any disagreement makes the run Incomplete, so planted text cannot shrink the list or add an ID unnoticed.
+- **Model output checked in code.** Every Matched or Partial row must cite, exactly, control IDs that name a control in the organizational report: at the start of a heading or in the first cell of a table row (`IT-AC-01`, `AC01`, `AC.01`, `CC6.1`, `ITGC 01`, `A.5.23`; framework words such as SOC or ISO are not IDs). Use `--control-id-pattern` for a client's own scheme. Every `cuec_description` must be the vendor's own text under that CUEC's ID (at least six words, or the CUEC's whole text if shorter), compared in a way that survives PDF line breaks, ligatures and curly quotes. There must be exactly one gap finding per Partial or No match CUEC, naming it in `evidence_references`, rated High or Medium by its status and within the SAAF finding schema. Otherwise the run is Incomplete. A cut-off CUEC inventory is Incomplete too. Both replies must complete normally and contain only text; all text blocks are checked together. Missing/duplicate labels, duplicate JSON keys and trailing content fail closed.
+- **Recovery.** Starting a run invalidates previous reports and findings before file/key checks. Incomplete runs export `[]`; the sidecar records the cause. SDK automatic retries are disabled. A timed-out or interrupted model stage remains uncertain and needs operator reconciliation before another invocation. There is no atomic multi-file transaction or authenticated approval system.
+- **The report's own words next to the model's.** Every output shows the organizational report's text for each cited control beside the model's summary, which is labelled as the model's.
+- **Incomplete shows everywhere.** `report.html` and `cuec_matches.md` open with UNABLE TO CONCLUDE and the reasons; every row of `cuec_matches.csv` starts with a `run_status` column, which survives sorting and filtering in a spreadsheet; the console prints the reasons; the exit code is 2.
+- **The data rule in both places.** The instruction that the documents are data sits in the system prompt and next to the documents.
+- **Safe output.** CSV cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading quote, so a crafted report cannot plant spreadsheet formulas. Every value in `report.html` is HTML-escaped, quotes included.
+- **Input limits.** A report over 25 MB, or with more than 400,000 characters of text, stops the run before parsing or before any model call. Text is never cut silently, because cutting could hide the CUEC that matters.
+- **Logs that cannot be forged.** Model and document text is logged on one escaped line (the raw answer as one JSON string), so planted text cannot add fake lines such as "Completeness check PASSED".
+- **No hidden characters.** Bidirectional overrides and zero-width characters are removed from every output, and `report.html` carries a Content-Security-Policy that blocks scripts.
+
+These follow the SAAF Guard build rules (`SAAF-Project/saaf-guard`), drawn from the Session 10 security challenge findings.
+- **Keys** come from `ANTHROPIC_API_KEY` only (prompt attribution can also ask for one with hidden input). Never commit a key.
+
+## Model and data residency
+
+The agent calls `claude-sonnet-4-6` through the Anthropic API. The full text of both documents leaves your machine for Anthropic's API under your organisation's agreement with Anthropic. Use synthetic or anonymised documents unless that agreement covers client data.
+
+## Human review
+
+The output is AI-assisted. An auditor reviews every match and gap finding before reliance, and decides whether a matched control is sufficient.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests
+```
+
+The tests need no API key and no installed packages: they replace the model with scripted answers and run the agent end to end on `sample_inputs/`, covering the fail-closed status, the document markers, the reference check, the CSV escaping and the prompt attribution scorer.
+
+## Prompt attribution
+
+Which sentences of the system prompt actually hold the criteria? `attribution/` answers that with the prompt attribution tool (Shapley values over prompt segments, [SAAF-Project pull request #157](https://github.com/SAAF-Project/SAAF-Project/pull/157)). It leaves segments of `prompts/cuec-crosscheck.md` out, runs each variant on two small synthetic cases with a known answer key (one clean, one with a planted instruction), scores every answer with the agent's own parser and reference check, and gives each segment its share of the pass rate of CO-1.4, CO-2.1, CO-2.2, CO-2.4, CO-2.5 and CO-3.3. A criterion that rests on one sentence of prompt text, not on code, is a soft control: test it more often, or move it into code.
+
+```bash
+pip install -r requirements.txt
+python attribution/run.py --engine ../SAAF-Project/tools/scripts --show-segments
+python attribution/run.py --engine ../SAAF-Project/tools/scripts            # dry run: stand-in model, no key
+python attribution/run.py --engine ../SAAF-Project/tools/scripts --live     # your own key, 60 calls
+```
+
+`--engine` points at a SAAF-Project checkout with pull request #157 (standard library only; not copied here). A live run uses your own key (`ANTHROPIC_API_KEY`, `--api-key-file` or a hidden prompt; there is no key flag), the agent's model and `max_tokens`, sends only the synthetic documents in `attribution/cuec_adapter.py`, refuses to start beyond `--max-calls` (100), and stops on a key, billing or request error. Every call is a record in a hash-chained `evidence.jsonl` (prompt hash, model, agent commit, result, output hash; never the key or the output itself) under `attribution/runs/`, which git ignores. Set `SAAF_AUDIT_KEY` (32+ random characters, kept away from the runs folder) to key the chain with HMAC-SHA256, so only you can rebuild it; check it later with `python -m prompt_attribution verify <evidence.jsonl>` from the engine folder. Without the key, pin the final hash. A dry run checks the plumbing only. The shares describe this prompt, model and synthetic cases, and are for human review, not an audit conclusion.
+
+## Limitations
+
+- Static matching on the documents given: undocumented controls cannot be assessed, and sufficiency needs auditor judgement.
+- The markers and the data instruction reduce prompt injection but cannot rule it out. The reference check and the pattern inventory are the code backstops.
+- The pattern inventory knows `UEC`, `CUEC` and `UCC` IDs. Reports without explicit IDs fall back to the model's inventory, which a crafted report can still steer.
+- Control references must be control IDs. An organizational report that names its controls only by section or page cannot be concluded automatically: Matched and Partial rows make the run Incomplete, for manual review.
+- Dependency versions are pinned to the newest releases at least 30 days old on 17 November 2026. They are newer than the versions this agent was first built with and have not been run live yet. pypdf is the exception: 6.21.4, for eight High advisories in 6.21.1.
+- See [AUDIT-CRITERIA.md](AUDIT-CRITERIA.md) for the criteria this agent is judged against and its coverage gaps.
+
+## Licence and contact
+
+MIT, see [LICENSE](LICENSE). Built by @immistyle. Code owner: @MartinUzik-Reanda (see [CODEOWNERS](CODEOWNERS)). Plan: [immistyle-cuec-crosscheck-agent.md](https://github.com/SAAF-Project/SAAF-Project/blob/main/plans/hackathon-2/immistyle-cuec-crosscheck-agent.md). Report a weakness privately as the SAAF-Project organisation's `SECURITY.md` describes.
+
 ## Sample inputs
 
 `sample_inputs/` contains synthetic test documents for a fictional vendor (SynthCloud B.V.) and a fictional organization. No real audit evidence.
@@ -121,3 +183,41 @@ The HTML report shows an overall Red / Amber / Green status:
 ## SAAF Project
 
 This agent is part of the [SAAF Project](https://saafproject.com) — a vendor-agnostic, open-source framework where auditors co-build AI audit agents. Contributions and feedback welcome.
+
+## Integration of the November reviews
+
+Thank you for your contribution. In preparation for the SAAF symposium on
+8 December 2026, this follow-up combines the latest author work in
+[PR #7](https://github.com/SAAF-Project/CUEC_Crosscheck/pull/7) at `bdb06ca`
+with the earlier repairs in [PR #8](https://github.com/SAAF-Project/CUEC_Crosscheck/pull/8).
+The source commits and authors are preserved. It was prepared without prior
+individual coordination; the maintainer discussion is recorded in
+[issue #6](https://github.com/SAAF-Project/CUEC_Crosscheck/issues/6#issuecomment-7174622641).
+
+The later author's control-ID formats, custom-ID option, source text column,
+model-summary label and code-derived finding references remain intact. This
+supersedes #8's stricter verbatim organizational-description proposal; the
+summary remains model advice requiring review. CUEC descriptions remain checked
+against their own source. Inline cross-references no longer cut a section short;
+short table descriptions exclude adjacent cells. Distinct UEC/CUEC headings with
+the same number require manual review rather than collapsing silently.
+
+`python -m unittest discover -s tests -q` runs 92 offline tests, including all 57
+original #7 methods, recovery/schema cases from #8 and complete-response
+regressions. After installing the unchanged pinned requirements, run
+`python scripts/smoke_documents.py` to exercise actual PDF/DOCX/TXT parsers with
+generated synthetic documents. Neither command uses a real model. The
+nine-standard checker measures structure, not model quality or pilot acceptance.
+
+The exact canonical finding schema and its provenance are in `schemas/`.
+`finding_contract.py` validates this fixed schema profile, including types,
+required fields, dates and enums; it is not a general JSON Schema engine.
+A missing/altered schema stops before any model call. These structural checks do
+not establish that a finding is substantively correct.
+
+Original review conditions remain visible in [the handoff](docs/revival-handoff.md).
+The November 25 handoff states that Martin has Maintain access; this integration
+neither invents Mathijs's separate approval nor claims a live-run evidence hash.
+The live synthetic-document model evaluation, ownership/process confirmation
+where still required, current advisory review and independent integration review
+remain separate acceptance work. The agent stays `building`.

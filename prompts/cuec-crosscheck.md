@@ -31,6 +31,7 @@ Your tasks:
    - `control_objective`: the applicable standard (ISAE 3402 / SOC 2)
    - `observation`: factual description of the gap
    - `recommendation`: specific remediation action
+   - `evidence_references`: a list whose first item is the `cuec_id` of the CUEC this finding is about (exactly one finding per CUEC with match_status "No match" or "Partial")
 
 Be precise with references. Never fabricate control identifiers or section numbers. If a reference is not explicitly stated in the document, say so.
 Never include real personal data, credentials, or confidential audit evidence in your output.
