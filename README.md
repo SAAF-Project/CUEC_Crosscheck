@@ -21,14 +21,14 @@ ISAE 3402 and SOC 2 reports include CUECs — controls that *your* organization 
 
 Before running the crosscheck, the agent makes a separate, focused call to Claude to inventory every CUEC in the vendor report. After the crosscheck completes, it verifies that every CUEC identified in the pre-check was processed in the output. If any are missing, the agent logs an error with the specific CUEC IDs that were dropped. This guards against silent omissions in the AI output.
 
-## Audit log and AI reasoning
+## Audit log and model response
 
 Every run produces a `cuec_crosscheck.log` file alongside the other outputs. The log captures:
 
 - **Input provenance** — absolute file paths and byte sizes of both input documents
 - **System prompt version** — SHA-256 of the prompt used, so you can tell if the prompt changed between runs
 - **API call metadata** — Anthropic message ID, model, stop reason, input/output token counts, and elapsed time for each call
-- **Chain-of-thought reasoning** — Claude's reasoning prose (written before the structured JSON output) is captured verbatim at DEBUG level, giving auditors a traceable record of how each matching decision was reached
+- **Returned model response text** — DEBUG records the visible response text, including any narrative before the structured output. It can contain excerpts of the input reports. Handle the log as confidential audit evidence, as described in the [review notes on logging](AUDIT-CRITERIA.md#7-observability).
 - **Per-match decisions** — CUEC ID, match status, org control reference, and rationale logged individually
 - **Completeness check result** — PASSED / FAILED with a diff of missing or unexpected CUEC IDs
 
@@ -36,7 +36,7 @@ The console shows INFO-level progress. The log file captures everything at DEBUG
 
 ## Supported input formats
 
-PDF, DOCX, TXT. From a DOCX, both the paragraphs and the tables are read (control matrices often sit in Word tables). A scanned PDF has no text to read: the run stops before calling the model and asks for OCR first.
+PDF, DOCX, TXT. From a DOCX, both the paragraphs and the tables are read (control matrices often sit in Word tables). The PDF route reads digital text within the [intake boundary described in Guardrails](#guardrails).
 
 ## Setup
 
@@ -74,7 +74,7 @@ python3 cuec_crosscheck.py \
 | `cuec_matches.csv` | CSV | Import into Google Sheets / Excel |
 | `gap_findings.json` | JSON | Draft findings validated against the pinned SAAF schema; empty on Incomplete |
 | `run_metadata.json` | JSON | Fresh run ID, status, reasons, exact extracted-text hashes, inventory and uncertain model-stage state |
-| `cuec_crosscheck.log` | Text | Full audit log incl. CoT reasoning (DEBUG) |
+| `cuec_crosscheck.log` | Text | Run events and returned response text at DEBUG, including pre-output narrative when present |
 
 ## RAG status
 
@@ -82,7 +82,7 @@ The HTML report shows an overall Red / Amber / Green status, or Incomplete when 
 
 | Status | Condition |
 |---|---|
-| Incomplete | Unable to conclude: no matches could be parsed, a status outside Matched / Partial / No match, a cut-off answer, a failed or skipped completeness check, or a matched control reference that does not appear in the organizational report. The reasons are listed in the banner and the log, and the command exits with code 2 |
+| Incomplete | Unable to conclude: PDF intake was refused, no matches could be parsed, a status falls outside Matched / Partial / No match, the answer was cut off, a completeness check failed or was skipped, or a matched control reference is absent from the organizational report. The reasons are listed in the banner and the log. These cases exit with code 2 |
 | Red | One or more CUECs have no matching organizational control |
 | Amber | One or more CUECs are only partially covered |
 | Green | All CUECs are matched to organizational controls |
@@ -128,6 +128,7 @@ The HTML report shows an overall Red / Amber / Green status, or Incomplete when 
 - **The data rule in both places.** The instruction that the documents are data sits in the system prompt and next to the documents.
 - **Safe output.** CSV cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading quote, so a crafted report cannot plant spreadsheet formulas. Every value in `report.html` is HTML-escaped, quotes included.
 - **Input limits.** A report over 25 MB, or with more than 400,000 characters of text, stops the run before parsing or before any model call. Text is never cut silently, because cutting could hide the CUEC that matters.
+- **PDF text intake.** The agent reads stored PDF text and accepts blank intervening pages. It refuses image XObjects and inline images used in page or form streams, including raster logos. It also refuses selected tiling patterns and annotations with their own display appearance. Ordinary links without appearances and unused image or pattern resources are accepted. These refusals name the report role and physical page and mark the run Incomplete before the model, with no current findings. OCR, text drawn as outlines and other graphical content require separate review.
 - **Logs that cannot be forged.** Model and document text is logged on one escaped line (the raw answer as one JSON string), so planted text cannot add fake lines such as "Completeness check PASSED".
 - **No hidden characters.** Bidirectional overrides and zero-width characters are removed from every output, and `report.html` carries a Content-Security-Policy that blocks scripts.
 
@@ -148,7 +149,7 @@ The output is AI-assisted. An auditor reviews every match and gap finding before
 python -m unittest discover -s tests
 ```
 
-The tests need no API key and no installed packages: they replace the model with scripted answers and run the agent end to end on `sample_inputs/`, covering the fail-closed status, the document markers, the reference check, the CSV escaping and the prompt attribution scorer.
+Install the pinned requirements for the native PDF tests. The tests need no API key. They use scripted answers and synthetic documents to cover the fail-closed status, document markers, reference check, CSV escaping, prompt attribution scorer and replacement of previous reports when PDF intake is incomplete.
 
 ## Prompt attribution
 
@@ -171,6 +172,11 @@ python attribution/run.py --engine ../SAAF-Project/tools/scripts --live     # yo
 - Control references must be control IDs. An organizational report that names its controls only by section or page cannot be concluded automatically: Matched and Partial rows make the run Incomplete, for manual review.
 - Dependency versions are pinned to the newest releases at least 30 days old on 17 November 2026. They are newer than the versions this agent was first built with and have not been run live yet. pypdf is the exception: 6.21.4, for eight High advisories in 6.21.1.
 - See [AUDIT-CRITERIA.md](AUDIT-CRITERIA.md) for the criteria this agent is judged against and its coverage gaps.
+
+The PDF intake follow-up retains the source attribution and evidence recovery
+from [PR #7](https://github.com/SAAF-Project/CUEC_Crosscheck/pull/7) and
+[PR #8](https://github.com/SAAF-Project/CUEC_Crosscheck/pull/8). See the
+[author-review handoff](docs/revival-handoff.md) for the original contributions.
 
 ## Licence and contact
 

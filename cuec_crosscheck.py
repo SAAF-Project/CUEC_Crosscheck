@@ -30,6 +30,7 @@ from typing import Optional
 import anthropic
 from loguru import logger
 from finding_contract import ContractError, SCHEMA_SHA256, validate_findings
+from pdf_intake import PDFIntakeError, extract_pdf_text
 
 # Stderr sink only at startup; file sink is added in main() once output_dir is known.
 logger.remove()
@@ -402,9 +403,7 @@ def _extract_text_from_file(path: Path) -> str:
         return path.read_text(encoding="utf-8")
     elif suffix == ".pdf":
         try:
-            import pypdf
-            reader = pypdf.PdfReader(str(path))
-            return "\n".join(page.extract_text() or "" for page in reader.pages)
+            return extract_pdf_text(path)
         except ImportError:
             logger.error("pypdf not installed. Install with: pip install pypdf")
             sys.exit(1)
@@ -1087,13 +1086,17 @@ def main() -> None:
         if path.stat().st_size > MAX_INPUT_BYTES:
             stop(f"the {name} is larger than {MAX_INPUT_BYTES // (1024 * 1024)} MB")
 
-    logger.info("Reading vendor report: {}", args.vendor_report)
-    try:
-        vendor_text = _extract_text_from_file(args.vendor_report)
-        logger.info("Reading organizational report: {}", args.org_report)
-        org_text = _extract_text_from_file(args.org_report)
-    except (Exception, SystemExit) as exc:
-        stop(f"document text extraction failed ({type(exc).__name__})")
+    def read_report(role: str, path: Path) -> str:
+        logger.info("Reading {}: {}", role, path)
+        try:
+            return _extract_text_from_file(path)
+        except PDFIntakeError as exc:
+            stop(f"the {role} PDF {exc}; input not assessed")
+        except (Exception, SystemExit) as exc:
+            stop(f"document text extraction failed for the {role} ({type(exc).__name__})")
+
+    vendor_text = read_report("vendor report", args.vendor_report)
+    org_text = read_report("organizational report", args.org_report)
 
     for name, text in (("vendor report", vendor_text), ("organizational report", org_text)):
         # A scanned PDF gives no text: there is nothing to check.
