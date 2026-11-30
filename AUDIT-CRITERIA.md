@@ -153,9 +153,9 @@ including CO-2.7's separate source text and model summary, and reconciles #8
 
 The #8 suite contained **92 offline tests**, including all 57 methods from
 original #7. Later tests cover the native PDF intake added in #9. The pinned
-runtime is tested on Python 3.10 and 3.12 using clean installations and the
-native document smoke test. The pinned Anthropic SDK requires Python 3.10 or
-later. Both model stages require
+runtime is tested in CI on Python 3.11 and 3.12 using clean installations and the
+native document smoke test. Python 3.10 is the pinned SDK's technical minimum and
+appears here only as historical compatibility evidence. Both model stages require
 `end_turn` and entirely textual content; every text block participates in strict
 JSON parsing. Duplicate labels/keys, trailing data, mixed tool blocks and
 incomplete replies cannot produce a concluded result. Model-summary factual

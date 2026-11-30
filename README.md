@@ -40,12 +40,12 @@ PDF, DOCX, TXT. From a DOCX, both the paragraphs and the tables are read (contro
 
 ## Setup
 
-The pinned runtime requires Python 3.10 or newer because of the Anthropic SDK. CI tests clean installations on Python 3.10 and 3.12 and runs the native document smoke test. The current PDF reader is `pypdf`. For how this differs from the original prototype plan, see the [CUEC plan](https://github.com/SAAF-Project/SAAF-Project/blob/main/plans/hackathon-2/immistyle-cuec-crosscheck-agent.md).
+Use Python 3.12 for installation. CI tests clean installations on Python 3.11 and 3.12 and runs the native document smoke test. The pinned Anthropic SDK has a technical minimum of Python 3.10, which has reached [end of life](https://devguide.python.org/versions/). The current PDF reader is `pypdf`. The [original CUEC plan](https://github.com/SAAF-Project/SAAF-Project/blob/main/plans/hackathon-2/immistyle-cuec-crosscheck-agent.md) records the earlier Python and parser choices.
 
 ```bash
 git clone https://github.com/SAAF-Project/CUEC_Crosscheck.git
 cd CUEC_Crosscheck
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 export ANTHROPIC_API_KEY=sk-ant-your-key-here
