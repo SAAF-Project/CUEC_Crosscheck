@@ -40,6 +40,8 @@ PDF, DOCX, TXT. From a DOCX, both the paragraphs and the tables are read (contro
 
 ## Setup
 
+The pinned runtime requires Python 3.10 or newer because of the Anthropic SDK. CI tests clean installations on Python 3.10 and 3.12 and runs the native document smoke test. The current PDF reader is `pypdf`. For how this differs from the original prototype plan, see the [CUEC plan](https://github.com/SAAF-Project/SAAF-Project/blob/main/plans/hackathon-2/immistyle-cuec-crosscheck-agent.md).
+
 ```bash
 git clone https://github.com/SAAF-Project/CUEC_Crosscheck.git
 cd CUEC_Crosscheck
@@ -208,9 +210,9 @@ against their own source. Inline cross-references no longer cut a section short;
 short table descriptions exclude adjacent cells. Distinct UEC/CUEC headings with
 the same number require manual review rather than collapsing silently.
 
-`python -m unittest discover -s tests -q` runs 92 offline tests, including all 57
-original #7 methods, recovery/schema cases from #8 and complete-response
-regressions. After installing the unchanged pinned requirements, run
+`python -m unittest discover -s tests -q` runs the offline suite, including the
+original #7 methods, recovery and schema cases from #8 and the native PDF intake
+cases from #9. After installing the pinned requirements, run
 `python scripts/smoke_documents.py` to exercise actual PDF/DOCX/TXT parsers with
 generated synthetic documents. Neither command uses a real model. The
 nine-standard checker measures structure, not model quality or pilot acceptance.

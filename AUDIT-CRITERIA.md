@@ -151,9 +151,11 @@ This integration preserves the later author contract from #7 (`bdb06ca`),
 including CO-2.7's separate source text and model summary, and reconciles #8
 (`101891f5`) without rewriting author commits. Original criterion IDs remain.
 
-The current suite has **92 offline tests**: all 57 methods from original #7
-remain, plus schema/recovery cases and five integration methods with parameterized
-negative cases. Tests run on Python 3.9 and 3.12. Both model stages now require
+The #8 suite contained **92 offline tests**, including all 57 methods from
+original #7. Later tests cover the native PDF intake added in #9. The pinned
+runtime is tested on Python 3.10 and 3.12 using clean installations and the
+native document smoke test. The pinned Anthropic SDK requires Python 3.10 or
+later. Both model stages require
 `end_turn` and entirely textual content; every text block participates in strict
 JSON parsing. Duplicate labels/keys, trailing data, mixed tool blocks and
 incomplete replies cannot produce a concluded result. Model-summary factual
