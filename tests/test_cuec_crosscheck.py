@@ -314,17 +314,6 @@ class SecondReviewTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(requests, [])
 
-    def test_docx_tables_are_read(self):
-        cell = lambda t: types.SimpleNamespace(text=t)
-        table = types.SimpleNamespace(rows=[types.SimpleNamespace(cells=[cell("IT-AC-02"), cell("Quarterly\nreview")])])
-        doc = types.SimpleNamespace(paragraphs=[types.SimpleNamespace(text="Controls")], tables=[table])
-        path = Path(tempfile.mkdtemp()) / "org.docx"
-        path.write_bytes(b"")
-        with mock.patch.dict(sys.modules, {"docx": types.SimpleNamespace(Document=lambda p: doc)}):
-            text = agent._extract_text_from_file(path)
-        self.assertIn("| IT-AC-02 | Quarterly review |", text)
-        self.assertIn("IT-AC-02", agent.org_control_ids(text))
-
     def test_markdown_cells_are_inert_and_robust(self):
         out = Path(tempfile.mkdtemp()) / "m.md"
         agent.write_markdown_table([{"cuec_id": 7, "cuec_description": "<img src=x onerror=alert(1)> a|b",

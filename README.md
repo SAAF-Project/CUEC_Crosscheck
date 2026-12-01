@@ -150,6 +150,7 @@ The HTML report shows an overall Red / Amber / Green status, or Incomplete when 
 - **Safe output.** CSV cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading quote, so a crafted report cannot plant spreadsheet formulas. Every value in `report.html` is HTML-escaped, quotes included.
 - **Input limits.** A report over 25 MB, or with more than 400,000 characters of text, stops the run before parsing or before any model call. Text is never cut silently, because cutting could hide the CUEC that matters.
 - **PDF text intake.** The agent reads stored PDF text and accepts blank intervening pages. It refuses image XObjects and inline images used in page or form streams, including raster logos. It also refuses selected tiling patterns and annotations with their own display appearance. Ordinary links without appearances and unused image or pattern resources are accepted. These refusals name the report role and physical page and mark the run Incomplete before the model, with no current findings. OCR, text drawn as outlines and other graphical content require separate review.
+- **DOCX text intake.** Paragraphs and top-level table rows follow their order in the Word document body so that table text stays under its source heading.
 - **Logs that cannot be forged.** Model and document text is logged on one escaped line (the raw answer as one JSON string), so planted text cannot add fake lines such as "Completeness check PASSED".
 - **No hidden characters.** Bidirectional overrides and zero-width characters are removed from every output, and `report.html` carries a Content-Security-Policy that blocks scripts.
 
@@ -170,7 +171,7 @@ The output is AI-assisted. An auditor reviews every match and gap finding before
 python -m unittest discover -s tests
 ```
 
-Install the pinned requirements for the native PDF tests. The tests need no API key. They use scripted answers and synthetic documents to cover the fail-closed status, document markers, reference check, CSV escaping, prompt attribution scorer and replacement of previous reports when PDF intake is incomplete.
+Install the pinned requirements for the native PDF and DOCX tests. The tests need no API key. They use scripted answers and synthetic documents to cover the fail-closed status, document markers, reference check, CSV escaping, prompt attribution scorer, replacement of previous reports when PDF intake is incomplete, and rejection of DOCX descriptions borrowed from another CUEC heading.
 
 ## Prompt attribution
 
@@ -198,6 +199,13 @@ The PDF intake follow-up retains the source attribution and evidence recovery
 from [PR #7](https://github.com/SAAF-Project/CUEC_Crosscheck/pull/7) and
 [PR #8](https://github.com/SAAF-Project/CUEC_Crosscheck/pull/8). See the
 [author-review handoff](docs/revival-handoff.md) for the original contributions.
+
+For the SAAF symposium on 8 December 2026, AI assisted with the DOCX
+block-order fix and its synthetic regression test in
+[draft PR #11](https://github.com/SAAF-Project/CUEC_Crosscheck/pull/11).
+Thanks to @immistyle for the original agent, @MartinUzik-Reanda for DOCX
+table intake and source-section verification, and @izzetp for the review
+criteria.
 
 ## Licence and contact
 

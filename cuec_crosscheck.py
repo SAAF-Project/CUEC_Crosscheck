@@ -418,12 +418,19 @@ def _extract_text_from_file(path: Path, *, source: Optional[BinaryIO] = None) ->
             sys.exit(1)
     try:
         from docx import Document
+        from docx.text.paragraph import Paragraph
+
         doc = Document(str(path) if source is None else source)
-        # Control matrices usually sit in Word tables; reading paragraphs alone would miss them
-        # and turn real controls into false "No match" rows. Each row becomes one "| a | b |" line.
-        rows = ["| " + " | ".join(" ".join(c.text.split()) for c in row.cells) + " |"
-                for table in doc.tables for row in table.rows]
-        return "\n".join([p.text for p in doc.paragraphs] + rows)
+        # Keep each table next to its heading so its rows stay in the right control section.
+        lines = []
+        for block in doc.iter_inner_content():
+            if isinstance(block, Paragraph):
+                lines.append(block.text)
+            else:
+                for row in block.rows:
+                    cells = [" ".join(cell.text.split()) for cell in row.cells]
+                    lines.append("| " + " | ".join(cells) + " |")
+        return "\n".join(lines)
     except ImportError:
         logger.error("python-docx not installed. Install with: pip install python-docx")
         sys.exit(1)

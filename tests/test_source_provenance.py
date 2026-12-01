@@ -127,6 +127,48 @@ class SourceProvenanceTests(unittest.TestCase):
             "organization": digest(f"Organizational controls\n| {CONTROL} | {ORG_DESCRIPTIONS[CONTROL]} |".encode()),
         })
 
+    def test_docx_tables_stay_with_their_own_cuec_headings(self):
+        vendor = self.root / "vendor.docx"
+        document = Document()
+        document.add_heading("UEC-01: Access reviews", level=1)
+        first = "System owners review user access every quarter."
+        table = document.add_table(rows=2, cols=2)
+        table.cell(0, 0).text = "Requirement"
+        table.cell(0, 1).text = "Details"
+        table.cell(1, 0).text = "Access"
+        table.cell(1, 1).text = first.replace(" every", "\nevery")
+        document.add_paragraph("Retain the review record.")
+        document.add_heading("UEC-02: Recovery exercises", level=1)
+        second = "Recovery teams test restored backups twice a year."
+        table = document.add_table(rows=1, cols=2)
+        table.cell(0, 0).text = "Recovery"
+        table.cell(0, 1).text = second
+        document.add_paragraph("Retain the exercise record.")
+        document.save(vendor)
+
+        text = agent._extract_text_from_file(vendor)
+        self.assertEqual(text, "\n".join([
+            "UEC-01: Access reviews",
+            "| Requirement | Details |",
+            f"| Access | {first} |",
+            "Retain the review record.",
+            "UEC-02: Recovery exercises",
+            f"| Recovery | {second} |",
+            "Retain the exercise record.",
+        ]))
+        matches = [
+            {"cuec_id": "UEC-01", "cuec_description": first},
+            {"cuec_id": "UEC-02", "cuec_description": second},
+        ]
+        self.assertEqual(agent.verify_descriptions(matches, text), [])
+        self.assertEqual(agent.verify_descriptions([
+            {"cuec_id": "UEC-01", "cuec_description": second},
+            {"cuec_id": "UEC-02", "cuec_description": first},
+        ], text), [
+            "UEC-01: cuec_description is not word for word under UEC-01 in the vendor report",
+            "UEC-02: cuec_description is not word for word under UEC-02 in the vendor report",
+        ])
+
     def test_invalid_source_stops_before_credentials_and_preserves_partial_intake_evidence(self):
         invalid = self.root / "invalid.pdf"
         invalid.write_bytes(b"%PDF-1.4\nThis synthetic PDF is incomplete.\n")
