@@ -66,6 +66,7 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 - [code] CO-4.2 Given a run, the log has one `Match decision` line per output row (CUEC ID, status, reference, rationale), and no row has an empty rationale. Tests: `test_malformed_row_types_fail_closed_without_crashing`, `test_logged_match_decisions_stay_on_one_line`.
 - [code] CO-4.3 Given ordinary CLI intake, `run_metadata.json` records a full SHA-256 and byte count for each completely captured source, by vendor or organization role. Hashing and PDF/DOCX/TXT extraction use the same bounded byte capture even when the path is replaced. Equal extracted text can have different file hashes. Each report's intake status distinguishes acceptance from rejection, interruption or unavailable capture. Tests: `tests/test_source_provenance.py`.
   Re-running the model can give a different answer. Signing the run with the source-code revision and authenticating the evidence remain open.
+- [code] CO-4.4 Given the clean CI checkout and its full expected revision, the workflow retains the evidence envelope and native unittest summary as one complete bundle. The envelope references the summary by SHA-256. An empty or all-skipped suite remains unknown. Evidence for document smoke tests and Customs stays in the corresponding separate job results. Tests: `tests/test_ci_evidence.py`. AI assisted with this criterion in preparation for the SAAF symposium on 8 December 2026.
 
 **CO-5**
 - [code] CO-5.1 Given any run, `report.html` carries the footer "AI-assisted output. Results require auditor review before reliance." Existing behaviour; not covered by a test yet.
@@ -164,8 +165,9 @@ incomplete replies cannot produce a concluded result. Model-summary factual
 accuracy is still an unassessed [llm] criterion, not a deterministic pass.
 
 Schema checks use the pinned canonical finding snapshot and stop on a changed
-schema. A source-code-specific evidence envelope, current advisory assessment,
-real model evaluation and formal independent review remain open. The 9/9
+schema. CI evidence follows the template envelope and records the tested
+revision. Authenticating audit-run evidence, current advisory assessment, real
+model evaluation and formal independent review remain open. The 9/9
 structural checker is not a quality score. No PDCA phase is advanced by this doc.
 See [the handoff](docs/revival-handoff.md) for author provenance, review conditions
 and recovery instructions.

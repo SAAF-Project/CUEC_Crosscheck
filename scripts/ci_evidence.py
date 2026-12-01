@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 
 from scripts import check_standards
@@ -89,6 +90,17 @@ def evidence_report(outcomes: list[bool], subject: dict, summary: dict, summary_
     }
 
 
+def write_evidence(output: Path, summary: bytes, report: dict) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if output.exists():
+        raise FileExistsError("Evidence output already exists.")
+    with TemporaryDirectory(dir=output.parent) as workspace:
+        staged = Path(workspace)
+        (staged / "unit-tests.json").write_bytes(summary)
+        (staged / "standards.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        staged.rename(output)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -99,19 +111,23 @@ def main() -> int:
     output = args.output_dir.resolve()
     if output.is_relative_to(ROOT):
         parser.error("Evidence output must be outside the repository.")
+    if output.exists():
+        parser.error("Evidence output must not already exist.")
+    action_output = os.environ.get("GITHUB_OUTPUT")
+    subject = {"repository": os.environ.get("GITHUB_REPOSITORY"), "revision": args.expected_revision, "dirty": False}
     check_revision(args.expected_revision)
     suite = unittest.TestLoader().discover(str(ROOT / "tests"))
     result = unittest.TextTestRunner(verbosity=2, resultclass=EvidenceResult).run(suite)
     outcomes, placeholders = check_standards.measure()
     check_revision(args.expected_revision)
 
-    subject = {"repository": os.environ.get("GITHUB_REPOSITORY"), "revision": args.expected_revision, "dirty": False}
     summary = test_summary(result)
     summary_data = (json.dumps({"subject": subject, **summary}, indent=2) + "\n").encode()
     report = evidence_report(outcomes, subject, summary, hashlib.sha256(summary_data).hexdigest())
-    output.mkdir(parents=True, exist_ok=False)
-    (output / "unit-tests.json").write_bytes(summary_data)
-    (output / "standards.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    write_evidence(output, summary_data, report)
+    if action_output:
+        with Path(action_output).open("a", encoding="utf-8") as stream:
+            stream.write("evidence_ready=true\n")
     return int(summary["result"] != "pass" or not all(outcomes) or bool(placeholders))
 
 
