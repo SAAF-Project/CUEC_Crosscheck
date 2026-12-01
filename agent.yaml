@@ -7,6 +7,9 @@ maturity: building
 description: "Matches the CUECs in a vendor assurance report (ISAE 3402 / SOC 2) to an organization's own controls, for IT and internal auditors."
 category: IT General Controls
 language: Python
+# The CLI consumes vendor and organization files supplied by the operator.
+# Shared finding fields are a format reference. The local sidecar has no viewer adapter.
+depends_on: []
 tags: [cuec, soc2, isae-3402, vendor-assurance, anthropic]
 
 # Declared mandate for review. Changing this requires a pull request.
