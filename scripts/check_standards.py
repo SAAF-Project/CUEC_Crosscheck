@@ -160,13 +160,12 @@ def placeholders() -> List[str]:
     return hits
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--allow-placeholders", action="store_true", help="do not fail on template placeholders")
-    args = parser.parse_args()
+def measure() -> Tuple[List[bool], List[str]]:
+    outcomes = []
     failed = 0
     for number, (label, check) in enumerate(CHECKS, start=1):
         ok = check()
+        outcomes.append(ok)
         failed += 0 if ok else 1
         LOG.info("%s  %02d  %s", "ok " if ok else "NO ", number, label)
     checks_file = next((name for name in LLM_CHECK_FILES if (ROOT / name).is_file()), None)
@@ -176,9 +175,15 @@ def main() -> int:
     for hit in left:
         LOG.info("     placeholder left: %s", hit)
     LOG.info("%d of %d standards in place, %d placeholders left", len(CHECKS) - failed, len(CHECKS), len(left))
-    if failed or (left and not args.allow_placeholders):
-        return 1
-    return 0
+    return outcomes, left
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--allow-placeholders", action="store_true", help="do not fail on template placeholders")
+    args = parser.parse_args()
+    outcomes, left = measure()
+    return int(not all(outcomes) or (bool(left) and not args.allow_placeholders))
 
 
 if __name__ == "__main__":

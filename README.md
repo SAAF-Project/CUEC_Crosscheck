@@ -253,6 +253,13 @@ cases from #9. After installing the pinned requirements, run
 generated synthetic documents. Neither command uses a real model. The
 nine-standard checker measures structure, not model quality or pilot acceptance.
 
+CI also retains `standards.json` and `unit-tests.json` for each Python
+version for 14 days. The envelope uses the
+[template evidence schema](https://github.com/SAAF-Project/agent-template/blob/9dbe62452ac5838b150744857eb83b81c06c1063/schemas/evidence-v1.schema.json)
+and links to the digest of the native unittest summary. Select the workflow's
+tested merge SHA in Agent Auditor when reviewing a pull request artifact.
+Document smoke tests and Customs have separate check results.
+
 The exact canonical finding schema and its provenance are in `schemas/`.
 `finding_contract.py` validates this fixed schema profile, including types,
 required fields, dates and enums; it is not a general JSON Schema engine.

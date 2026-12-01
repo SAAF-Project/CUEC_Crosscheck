@@ -28,12 +28,20 @@ jobs:
         run: |
           python -m pip install -r requirements.txt
           python -m pip check
-      - name: Tests (no key, synthetic inputs)
-        run: python -m unittest discover -s tests -v
+      - name: Run unit tests and retain standards evidence (synthetic inputs)
+        run: >-
+          python -B -m scripts.ci_evidence
+          --expected-revision "$GITHUB_SHA" --output-dir "$RUNNER_TEMP/saaf-evidence"
       - name: Real PDF, DOCX and TXT parsers (generated synthetic documents; no model)
         run: python scripts/smoke_documents.py
-      - name: The nine standards
-        run: python scripts/check_standards.py
+      - name: Upload revision-bound standards evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: standards-evidence-python-${{ matrix.python-version }}
+          path: ${{ runner.temp }}/saaf-evidence/
+          retention-days: 14
+          if-no-files-found: error
 
   guard:
     # The Session 10 guard (standard 8): SAAF Customs, pinned to a reviewed commit. Fails on BLOCK.
