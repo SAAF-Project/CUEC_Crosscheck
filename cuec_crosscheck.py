@@ -24,9 +24,11 @@ import stat
 import sys
 import time
 import unicodedata
+from contextlib import suppress
 from html import escape as _html_escape
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import BinaryIO, Optional
 
 import anthropic
@@ -760,10 +762,29 @@ def write_csv(matches: list, output_path: Path, rag: Optional[str] = None) -> No
     logger.info("CSV written to {}", output_path)
 
 
+def _replace_text(output_path: Path, text: str) -> None:
+    staged = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+                                prefix=f".{output_path.name}.", dir=output_path.parent) as file:
+            staged = Path(file.name)
+            file.write(text)
+        if os.name == "posix":
+            with suppress(FileNotFoundError):
+                previous_mode = output_path.lstat().st_mode
+                staged.chmod(stat.S_IMODE(staged.stat().st_mode & previous_mode))
+        staged.replace(output_path)
+    except BaseException:
+        if staged is not None:
+            with suppress(OSError):
+                staged.unlink(missing_ok=True)
+        raise
+
+
 def write_gap_findings(gap_findings: list, output_path: Path) -> None:
-    output_path.write_text(
+    _replace_text(
+        output_path,
         json.dumps(gap_findings, indent=2, ensure_ascii=False),
-        encoding="utf-8",
     )
     logger.info("Gap findings JSON written to {}", output_path)
 
@@ -1011,9 +1032,11 @@ def main() -> None:
     }
     input_text_sha256 = None
     expected_ids = []
+    metadata_path = args.output_dir / "run_metadata.json"
+    findings_path = args.output_dir / "gap_findings.json"
 
     def metadata(status: str, problems: list, phase: str) -> None:
-        (args.output_dir / "run_metadata.json").write_text(json.dumps({
+        _replace_text(metadata_path, json.dumps({
             "schema_version": "1.0", "run_id": run_id, "phase": phase,
             "status": status, "problems": problems, "gap_findings_exported": status != "Incomplete",
             "model": MODEL, "model_attempts": model_attempts,
@@ -1022,17 +1045,33 @@ def main() -> None:
             "input_files": input_files, "input_text_sha256": input_text_sha256,
             "inventory": expected_ids,
             "finding_schema_sha256": SCHEMA_SHA256,
-        }, indent=2), encoding="utf-8")
+        }, indent=2))
+
+    def write_reports(matches: list, findings: list, rag: str, problems: list) -> None:
+        write_markdown_table(matches, args.output_dir / "cuec_matches.md", rag, problems)
+        write_csv(matches, args.output_dir / "cuec_matches.csv", rag)
+        write_html_report(matches, findings, args.vendor_report.name, args.org_report.name,
+                          args.output_dir / "report.html", problems)
 
     def invalidate(reason: str, phase: str) -> None:
-        # Invalidate before checking files/keys or starting a provider interaction.
-        # Reusing an output directory must never expose the preceding run as new evidence.
-        write_gap_findings([], args.output_dir / "gap_findings.json")
-        write_html_report([], [], args.vendor_report.name, args.org_report.name,
-                          args.output_dir / "report.html", [reason])
-        write_markdown_table([], args.output_dir / "cuec_matches.md", "Incomplete", [reason])
-        write_csv([], args.output_dir / "cuec_matches.csv", "Incomplete")
-        metadata("Incomplete", [reason], phase)
+        try:
+            try:
+                metadata("Incomplete", [reason], phase)
+            except (OSError, KeyboardInterrupt):
+                metadata_path.unlink(missing_ok=True)
+                raise
+            finally:
+                # Clear findings even when replacing the previous metadata fails.
+                try:
+                    write_gap_findings([], findings_path)
+                except (OSError, KeyboardInterrupt):
+                    findings_path.unlink(missing_ok=True)
+                    raise
+            write_reports([], [], "Incomplete", [reason])
+        except (OSError, KeyboardInterrupt) as exc:
+            print(f"Overall status: Incomplete\n  could not invalidate output files ({type(exc).__name__})",
+                  file=sys.stderr)
+            sys.exit(2)
 
     def stop(reason: str, exit_code: int = 2) -> None:
         """Invalidate this run without resubmission, preserving uncertain provider outcomes."""
@@ -1206,17 +1245,13 @@ def main() -> None:
 
     # Every output says the run's status, so an Incomplete table cannot be read as a result.
     rag = _compute_rag(matches, problems)
-    write_markdown_table(matches, args.output_dir / "cuec_matches.md", rag, problems)
-    write_csv(matches, args.output_dir / "cuec_matches.csv", rag)
-    # Never leave a stale prior run's apparently usable findings beside an Incomplete report.
-    write_gap_findings(gap_findings if rag != "Incomplete" else [], args.output_dir / "gap_findings.json")
-    write_html_report(
-        matches, gap_findings,
-        args.vendor_report.name, args.org_report.name,
-        args.output_dir / "report.html",
-        problems,
-    )
-    metadata(rag, problems, "complete")
+    try:
+        write_reports(matches, gap_findings, rag, problems)
+        write_gap_findings(gap_findings if rag != "Incomplete" else [], findings_path)
+        # A complete marker is published only after the reports and findings are written.
+        metadata(rag, problems, "complete")
+    except (OSError, KeyboardInterrupt) as exc:
+        stop(f"could not publish run outputs ({type(exc).__name__})")
 
     print_summary(matches, gap_findings)
     print(f"Overall status: {rag}")
