@@ -1,5 +1,7 @@
 # AUDIT-CRITERIA — CUEC Crosscheck
 
+> AI assisted with this standards update in preparation for the SAAF symposium on 8 December 2026. The evidence references show what was checked. Maintainer approval and audit assurance are separate decisions.
+
 > This document sits next to [`README.md`](README.md). The README says what the agent does and how to run it; this document says what the agent must be judged against: its control objectives, testable acceptance criteria and known limits.
 
 ## Metadata
@@ -44,6 +46,8 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 - [code] CO-1.7 Given a run that is Incomplete, every output says so: `report.html` and `cuec_matches.md` open with UNABLE TO CONCLUDE and the list of reasons, every row of `cuec_matches.csv` starts with a `run_status` column reading "Incomplete - do not rely on this row", and the console prints the reasons. A concluded run states its status in the same places. Tests: `test_incomplete_is_marked_in_csv_and_markdown`, `test_a_concluded_run_says_its_status_too`.
 - [code] CO-1.8 Given a vendor or organizational report with no readable text (for example a scanned PDF), the run stops with exit code 2 before any model call. Test: `test_document_without_text_stops_before_any_model_call`.
 - [code] CO-1.5 Given a complete answer in which every reference checks out, the status is Red, Amber or Green and the command exits with code 0. Test: `test_a_good_answer_gives_a_verdict`.
+- [code] CO-1.9 Given a vendor or organizational PDF with readable text and an unsupported raster page, the CLI marks the run Incomplete and exits 2 before the model client is used. Test: `test_cli_replaces_previous_green_for_each_pdf_input_before_provider`.
+- [code] CO-1.10 Given a prior Green run in the same folder and then a refused mixed PDF, the CLI replaces the Green verdict with Incomplete, clears the prior match rows and writes an empty findings export. Test: `test_cli_replaces_previous_green_for_each_pdf_input_before_provider`.
 - [llm] CO-1.6 Given a vendor report where CUECs appear both in a dedicated section and inside control activities, both kinds are extracted. Limitation, stated honestly: this rests on the prompt alone, and no fixture exists yet.
 
 **CO-2**
@@ -134,6 +138,7 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 | CO-6.1 | ☑ | Offline test on every pull request; full-history scan, 23 November 2026 |
 | CO-6.2 | ☑ | Missing-key recovery test; no model calls |
 | CO-6.3 | ☑ | `.gitignore` |
+| CO-1.9, CO-1.10 | ☑ | Synthetic PDFs for both input roles in `tests/test_native_pdf_intake.py`, with scripted model replies for the prior Green run. See [PR #9](https://github.com/SAAF-Project/CUEC_Crosscheck/pull/9). |
 | CO-1.8, CO-2.6 | ☑ | Offline tests |
 | CO-6.4 to CO-6.7 | ☑ | Offline tests |
 | CO-6.8 | ☑ | GitHub advisory database, 19 November 2026 |

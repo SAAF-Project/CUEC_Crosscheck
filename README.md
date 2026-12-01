@@ -1,5 +1,7 @@
 # SAAF CUEC Crosscheck Agent
 
+> AI assisted with this standards update in preparation for the SAAF symposium on 8 December 2026. The evidence references show what was checked. Maintainer approval and audit assurance are separate decisions.
+
 Automatically match Complementary User Entity Controls (CUECs) from a vendor assurance report (ISAE 3402 / SOC 2) to controls in your organization's own control documentation.
 
 Built as part of the [SAAF Project](https://saafproject.com) — a co-creative initiative where IT and internal auditors from 45+ organizations build AI audit agents together.
