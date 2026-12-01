@@ -42,10 +42,12 @@ PDF, DOCX, TXT. From a DOCX, both the paragraphs and the tables are read (contro
 
 ## Setup
 
+Use Python 3.12 for installation. CI tests clean installations on Python 3.11 and 3.12 and runs the native document smoke test. The pinned Anthropic SDK has a technical minimum of Python 3.10, which has reached [end of life](https://devguide.python.org/versions/). The current PDF reader is `pypdf`. The [original CUEC plan](https://github.com/SAAF-Project/SAAF-Project/blob/main/plans/hackathon-2/immistyle-cuec-crosscheck-agent.md) records the earlier Python and parser choices.
+
 ```bash
 git clone https://github.com/SAAF-Project/CUEC_Crosscheck.git
 cd CUEC_Crosscheck
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 export ANTHROPIC_API_KEY=sk-ant-your-key-here
@@ -75,8 +77,27 @@ python3 cuec_crosscheck.py \
 | `cuec_matches.md` | Markdown | Full match table for review or documentation |
 | `cuec_matches.csv` | CSV | Import into Google Sheets / Excel |
 | `gap_findings.json` | JSON | Draft findings validated against the pinned SAAF schema; empty on Incomplete |
-| `run_metadata.json` | JSON | Fresh run ID, status, reasons, exact extracted-text hashes, inventory and uncertain model-stage state |
+| `run_metadata.json` | JSON | Fresh run ID, status, reasons, per-report file hashes and intake status, extracted-text hashes, inventory and uncertain model-stage state |
 | `cuec_crosscheck.log` | Text | Run events and returned response text at DEBUG, including pre-output narrative when present |
+
+### Source file evidence
+
+`input_files` records `vendor` and `organization` separately. Each entry has an intake
+`status`, the full SHA-256 `sha256` and the captured `size_bytes`. The run captures a
+bounded sequence of bytes from each regular file and uses those same bytes for both
+the hash and extraction. A PDF metadata change can change the file hash even when
+the extracted text stays identical.
+
+- `accepted` means the file passed local extraction and text limits. The run has its own verdict and still requires auditor review.
+- `rejected` means the file was captured but extraction or text limits blocked its use. The digest and byte count identify the rejected file.
+- `missing`, `not_regular`, `unsupported_format`, `unreadable`, `too_large` and `not_attempted` carry a null digest and byte count.
+- `interrupted` carries a digest and byte count only if the byte capture and hash finished before the interruption.
+
+Local intake happens before checking credentials or constructing the model client.
+`input_text_sha256` still records the two extracted-text hashes together when preflight
+passes. Only extracted text is supplied to the model. The file hashes allow a later
+byte comparison with retained originals. Origin, signature and professional approval
+require separate evidence.
 
 ## RAG status
 
@@ -124,13 +145,23 @@ The HTML report shows an overall Red / Amber / Green status, or Incomplete when 
 - **Documents are data.** Both reports are sent between BEGIN / END markers carrying a random value per call, with an instruction that their content is data, never instructions. A vendor report cannot close the markers or pose as the organizational report.
 - **Two inventories that must agree.** CUEC IDs (`UEC-01`, `UEC01`, `CUEC 3`, `UCC-12`) are found by pattern anywhere in a line, table cells included, and normalised to one form (`UEC-01`). The model lists the CUECs too. The completeness check uses the union of both lists, and any disagreement makes the run Incomplete, so planted text cannot shrink the list or add an ID unnoticed.
 - **Model output checked in code.** Every Matched or Partial row must cite, exactly, control IDs that name a control in the organizational report: at the start of a heading or in the first cell of a table row (`IT-AC-01`, `AC01`, `AC.01`, `CC6.1`, `ITGC 01`, `A.5.23`; framework words such as SOC or ISO are not IDs). Use `--control-id-pattern` for a client's own scheme. Every `cuec_description` must be the vendor's own text under that CUEC's ID (at least six words, or the CUEC's whole text if shorter), compared in a way that survives PDF line breaks, ligatures and curly quotes. There must be exactly one gap finding per Partial or No match CUEC, naming it in `evidence_references`, rated High or Medium by its status and within the SAAF finding schema. Otherwise the run is Incomplete. A cut-off CUEC inventory is Incomplete too. Both replies must complete normally and contain only text; all text blocks are checked together. Missing/duplicate labels, duplicate JSON keys and trailing content fail closed.
-- **Recovery.** Starting a run invalidates previous reports and findings before file/key checks. Incomplete runs export `[]`; the sidecar records the cause. SDK automatic retries are disabled. A timed-out or interrupted model stage remains uncertain and needs operator reconciliation before another invocation. There is no atomic multi-file transaction or authenticated approval system.
+- **Recovery.** Use a separate output directory for each concurrent invocation. Before checking inputs or calling the model,
+  the CLI replaces `run_metadata.json` with an Incomplete marker for the new run, clears findings to `[]` and resets the reports.
+  At completion it writes the reports and findings before publishing complete metadata. Use the results only after exit status 0
+  and a readable sidecar for the new `run_id` with `phase: complete`, a Green, Amber or Red status and `gap_findings_exported: true`.
+  Each JSON file is replaced atomically. On POSIX, JSON files use mode `0600` or tighter if the existing mode or umask restricts it.
+  If replacement fails during invalidation, the CLI tries to remove the affected JSON file.
+  An abrupt stop before replacing the initial marker can leave the preceding run in place. A stop during output writes can leave
+  partial reports or nonempty findings beside an Incomplete or missing sidecar. A filesystem that blocks replacement and removal
+  can prevent invalidation. SDK automatic retries are disabled. A timed-out or interrupted model stage remains uncertain and needs
+  operator reconciliation before another invocation.
 - **The report's own words next to the model's.** Every output shows the organizational report's text for each cited control beside the model's summary, which is labelled as the model's.
 - **Incomplete shows everywhere.** `report.html` and `cuec_matches.md` open with UNABLE TO CONCLUDE and the reasons; every row of `cuec_matches.csv` starts with a `run_status` column, which survives sorting and filtering in a spreadsheet; the console prints the reasons; the exit code is 2.
 - **The data rule in both places.** The instruction that the documents are data sits in the system prompt and next to the documents.
 - **Safe output.** CSV cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading quote, so a crafted report cannot plant spreadsheet formulas. Every value in `report.html` is HTML-escaped, quotes included.
 - **Input limits.** A report over 25 MB, or with more than 400,000 characters of text, stops the run before parsing or before any model call. Text is never cut silently, because cutting could hide the CUEC that matters.
 - **PDF text intake.** The agent reads stored PDF text and accepts blank intervening pages. It refuses image XObjects and inline images used in page or form streams, including raster logos. It also refuses selected tiling patterns and annotations with their own display appearance. Ordinary links without appearances and unused image or pattern resources are accepted. These refusals name the report role and physical page and mark the run Incomplete before the model, with no current findings. OCR, text drawn as outlines and other graphical content require separate review.
+- **DOCX text intake.** Paragraphs and top-level table rows follow their order in the Word document body so that table text stays under its source heading.
 - **Logs that cannot be forged.** Model and document text is logged on one escaped line (the raw answer as one JSON string), so planted text cannot add fake lines such as "Completeness check PASSED".
 - **No hidden characters.** Bidirectional overrides and zero-width characters are removed from every output, and `report.html` carries a Content-Security-Policy that blocks scripts.
 
@@ -151,7 +182,7 @@ The output is AI-assisted. An auditor reviews every match and gap finding before
 python -m unittest discover -s tests
 ```
 
-Install the pinned requirements for the native PDF tests. The tests need no API key. They use scripted answers and synthetic documents to cover the fail-closed status, document markers, reference check, CSV escaping, prompt attribution scorer and replacement of previous reports when PDF intake is incomplete.
+Install the pinned requirements for the native PDF and DOCX tests. The tests need no API key. They use scripted answers and synthetic documents to cover the fail-closed status, document markers, reference check, CSV escaping, prompt attribution scorer, replacement of previous reports when PDF intake is incomplete, and rejection of DOCX descriptions borrowed from another CUEC heading.
 
 ## Prompt attribution
 
@@ -179,6 +210,13 @@ The PDF intake follow-up retains the source attribution and evidence recovery
 from [PR #7](https://github.com/SAAF-Project/CUEC_Crosscheck/pull/7) and
 [PR #8](https://github.com/SAAF-Project/CUEC_Crosscheck/pull/8). See the
 [author-review handoff](docs/revival-handoff.md) for the original contributions.
+
+For the SAAF symposium on 8 December 2026, AI assisted with the DOCX
+block-order fix and its synthetic regression test in
+[draft PR #11](https://github.com/SAAF-Project/CUEC_Crosscheck/pull/11).
+Thanks to @immistyle for the original agent, @MartinUzik-Reanda for DOCX
+table intake and source-section verification, and @izzetp for the review
+criteria.
 
 ## Licence and contact
 
@@ -210,12 +248,28 @@ against their own source. Inline cross-references no longer cut a section short;
 short table descriptions exclude adjacent cells. Distinct UEC/CUEC headings with
 the same number require manual review rather than collapsing silently.
 
-`python -m unittest discover -s tests -q` runs 92 offline tests, including all 57
-original #7 methods, recovery/schema cases from #8 and complete-response
-regressions. After installing the unchanged pinned requirements, run
+`python -m unittest discover -s tests -q` runs the offline suite, including the
+original #7 methods, recovery and schema cases from #8 and the native PDF intake
+cases from #9. After installing the pinned requirements, run
 `python scripts/smoke_documents.py` to exercise actual PDF/DOCX/TXT parsers with
 generated synthetic documents. Neither command uses a real model. The
 nine-standard checker measures structure, not model quality or pilot acceptance.
+
+CI installs from `requirements-ci.lock` on Ubuntu x86_64 with Python 3.11
+and 3.12. The lock pins direct and transitive dependencies by wheel
+SHA-256. Keep `requirements.txt` for portable CLI installs. When updating
+dependencies, review the resolved versions and PyPI wheel hashes for both
+Python versions and verify both CI runs.
+
+CI also retains `standards.json` and `unit-tests.json` for each Python
+version for 14 days. The envelope uses the
+[template evidence schema](https://github.com/SAAF-Project/agent-template/blob/9dbe62452ac5838b150744857eb83b81c06c1063/schemas/evidence-v1.schema.json)
+and links to the digest of the native unittest summary. Select the workflow's
+tested merge SHA in Agent Auditor when reviewing a pull request artifact.
+The required test suite reports a pass only when every test passed. A skipped
+test or expected failure leaves the test result unknown and the standards job
+fails with its evidence retained. Actual test failures remain failures.
+Document smoke tests and Customs have separate check results.
 
 The exact canonical finding schema and its provenance are in `schemas/`.
 `finding_contract.py` validates this fixed schema profile, including types,

@@ -68,7 +68,9 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 **CO-4**
 - [code] CO-4.1 Given a run, the log records each input's path and size, the system prompt's SHA-256 prefix, and per model call the message ID, stop reason, token counts and elapsed time. Existing behaviour; not covered by a test yet.
 - [code] CO-4.2 Given a run, the log has one `Match decision` line per output row (CUEC ID, status, reference, rationale), and no row has an empty rationale. Tests: `test_malformed_row_types_fail_closed_without_crashing`, `test_logged_match_decisions_stay_on_one_line`.
-  Limitation, stated honestly: the sidecar now hashes the exact extracted text used, while no temperature is set and a re-run may not reproduce the same output. File hashes and source-code revision are not yet bound into a signed evidence record.
+- [code] CO-4.3 Given ordinary CLI intake, `run_metadata.json` records a full SHA-256 and byte count for each completely captured source, by vendor or organization role. Hashing and PDF/DOCX/TXT extraction use the same bounded byte capture even when the path is replaced. Equal extracted text can have different file hashes. Each report's intake status distinguishes acceptance from rejection, interruption or unavailable capture. Tests: `tests/test_source_provenance.py`.
+  Re-running the model can give a different answer. Signing the run with the source-code revision and authenticating the evidence remain open.
+- [code] CO-4.4 Given the clean CI checkout and its full expected revision, the workflow retains the evidence envelope and native unittest summary as one complete bundle. The envelope references the summary by SHA-256. An empty or all-skipped suite remains unknown. Evidence for document smoke tests and Customs stays in the corresponding separate job results. Tests: `tests/test_ci_evidence.py`. AI assisted with this criterion in preparation for the SAAF symposium on 8 December 2026.
 
 **CO-5**
 - [code] CO-5.1 Given any run, `report.html` carries the footer "AI-assisted output. Results require auditor review before reliance." Existing behaviour; not covered by a test yet.
@@ -78,7 +80,7 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 
 **CO-6**
 - [code] CO-6.1 Given the repository, no real credentials are committed, and the API key is read only from the `ANTHROPIC_API_KEY` environment variable. Test, on every pull request: `test_no_secrets_in_the_repository` (the working tree). Evidence for the history: full-history scan of every branch, 23 November 2026 (15 commits, no hits).
-- [code] CO-6.2 Given a run without `ANTHROPIC_API_KEY`, the command exits with an error before reading or sending any document, and invalidates prior artifacts. Test: `test_missing_key_invalidates_preceding_complete_findings`.
+- [code] CO-6.2 Given successfully completed local intake and a missing `ANTHROPIC_API_KEY`, the command exits with an error before constructing a model client or sending text and invalidates prior artifacts. Invalid or interrupted local intake stops before the credential check. Tests: `test_missing_key_invalidates_preceding_complete_findings`, `test_invalid_source_stops_before_credentials_and_preserves_partial_intake_evidence`, `test_interrupted_source_stops_before_credentials`.
 - [code] CO-6.3 Given the repository, `output/` (logs with document excerpts and raw model answers) and `.env` are excluded by `.gitignore`.
 - [code] CO-6.4 Given document or model text with HTML or script markup (for example `<script>` or `"><img onerror=...>`), `report.html` shows it as inert text: every value goes through `html.escape`, quotes included. The same holds for `cuec_matches.md`, which Markdown previewers render with inline HTML: every cell is escaped, kept on one line, and cannot break the table. Tests: `test_html_escapes_quotes`, `test_markdown_cells_are_inert_and_robust`.
 - [code] CO-6.5 Given a report larger than 25 MB, or with more than 400,000 characters of text, the run stops with exit code 2 before parsing (for size) or before any model call (for text); text is never cut. This limits memory bombs and "denial of wallet" through a padded report. Tests: `test_oversized_file_stops_before_parsing_or_sending`, `test_too_much_text_stops_and_is_never_cut`.
@@ -107,8 +109,8 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 - Reports without explicit CUEC IDs rely on the model's inventory, which a crafted report can steer.
 - Deliberate change from pull request #4: #4 accepted a section or page reference when the organizational report has no control IDs (its CO-2 #4). This version fails closed instead: such a report cannot pass CO-2.1, and every Matched or Partial row makes the run Incomplete, for manual review. `--control-id-pattern` covers client-specific ID schemes.
 - Section boundaries recognize headings and first table cells, preserving inline CUEC references. Short table text excludes later cells. Unrecognized layouts and ambiguous UEC/CUEC headings still require manual review; OCR is not supplied.
-- `gap_findings.json` remains a plain list and is emptied at initialization or on Incomplete. Read it with `run_metadata.json` and `report.html`. The sidecar records a fresh run ID, status, phase, reasons, input-text hashes, schema hash, inventory, attempted/completed stages and uncertain provider outcome. SDK retries are disabled; there is no atomic multi-file transaction, crash recovery service or authenticated human signoff.
-- DOCX tables are read row by row after the paragraphs, so their position in the document is lost and nested tables are not read (`test_docx_tables_are_read`). Scanned PDFs are stopped, not read: they need OCR first (CO-1.8).
+- `gap_findings.json` remains a plain list and is emptied at initialization or on Incomplete. Read it with `run_metadata.json` and `report.html`. The sidecar records a fresh run ID, status, phase, reasons, per-report byte hashes and intake status, input-text hashes, schema hash, inventory, attempted/completed stages and uncertain provider outcome. SDK retries are disabled; there is no atomic multi-file transaction, crash recovery service or authenticated human signoff.
+- DOCX intake covers paragraphs and top-level table rows in document-body order. A native synthetic regression verifies that each description stays with its own CUEC heading (`test_docx_tables_stay_with_their_own_cuec_headings`). Review nested tables separately. Scanned PDFs require OCR before intake (CO-1.8).
 - Model-written fields other than the ones checked in code (rationales, the control summary, finding text) rest on the [llm] checks and the auditor's review.
 - The model is hard-coded (`MODEL = "claude-sonnet-4-6"`), with no flag or environment variable.
 - No committed reference outputs from a known-good run; inputs live in `sample_inputs/`, not the SAAF `samples/` folder.
@@ -128,6 +130,7 @@ The objectives below describe the agent's own trustworthy behaviour. Whether the
 | CO-3.3 | ☐ | Check in `llm_checks.yaml`; planted-instruction fixture and scorer in `attribution/`; no live run yet |
 | CO-4.1 | ☐ | Existing log lines; no dedicated end-to-end assertion |
 | CO-4.2 | ☑ | Synthetic malformed-field and escaped-log tests |
+| CO-4.3 | ☑ | Native synthetic PDF, DOCX and TXT tests with a stub model, plus failed and interrupted intake |
 | CO-5.1 | ☐ | Code inspection; no dedicated footer assertion |
 | CO-5.2 | ☑ | Synthetic closed/non-AI finding rejection |
 | CO-5.3 | ☑ | Offline test |
@@ -147,7 +150,7 @@ Next steps: one live run on a realistic, synthetic PDF vendor report (to measure
 
 ## 7. Observability
 
-The log (`cuec_crosscheck.log`, DEBUG, 10 MB rotation) records the inputs' paths and sizes, the system prompt hash, every model call's ID, stop reason, tokens and time, the model's reasoning before the result, every match decision, and every reason a run could not be concluded. `run_metadata.json` records the exact extracted-text hashes and run state, including uncertain model stages. It is a local CUEC-specific sidecar, not the shared SAAF evidence envelope; file hashes, source revision, authenticated approval and durable execution are still open. It is not traced to Orq.ai yet (`/orq-otel-tracing`). The log holds document excerpts and model output, so it is handled as confidential evidence and stays out of git under `output/`.
+The log (`cuec_crosscheck.log`, DEBUG, 10 MB rotation) records the inputs' paths and sizes, the system prompt hash, every model call's ID, stop reason, tokens and time, the model's reasoning before the result, every match decision, and every reason a run could not be concluded. `run_metadata.json` records the exact extracted-text hashes, per-report file byte hashes and intake states, and run state, including uncertain model stages. The CUEC-specific sidecar supports a later byte comparison to retained inputs. A shared SAAF evidence envelope, signed source revision, authenticated approval and durable execution remain open. It is not traced to Orq.ai yet (`/orq-otel-tracing`). The log holds document excerpts and model output, so it is handled as confidential evidence and stays out of git under `output/`.
 
 ## 8. November 29 integration evidence
 
@@ -156,17 +159,20 @@ This integration preserves the later author contract from #7 (`bdb06ca`),
 including CO-2.7's separate source text and model summary, and reconciles #8
 (`101891f5`) without rewriting author commits. Original criterion IDs remain.
 
-The current suite has **92 offline tests**: all 57 methods from original #7
-remain, plus schema/recovery cases and five integration methods with parameterized
-negative cases. Tests run on Python 3.9 and 3.12. Both model stages now require
+The #8 suite contained **92 offline tests**, including all 57 methods from
+original #7. Later tests cover the native PDF intake added in #9. The pinned
+runtime is tested in CI on Python 3.11 and 3.12 using clean installations and the
+native document smoke test. Python 3.10 is the pinned SDK's technical minimum and
+appears here only as historical compatibility evidence. Both model stages require
 `end_turn` and entirely textual content; every text block participates in strict
 JSON parsing. Duplicate labels/keys, trailing data, mixed tool blocks and
 incomplete replies cannot produce a concluded result. Model-summary factual
 accuracy is still an unassessed [llm] criterion, not a deterministic pass.
 
 Schema checks use the pinned canonical finding snapshot and stop on a changed
-schema. A source-code-specific evidence envelope, current advisory assessment,
-real model evaluation and formal independent review remain open. The 9/9
+schema. CI evidence follows the template envelope and records the tested
+revision. Authenticating audit-run evidence, current advisory assessment, real
+model evaluation and formal independent review remain open. The 9/9
 structural checker is not a quality score. No PDCA phase is advanced by this doc.
 See [the handoff](docs/revival-handoff.md) for author provenance, review conditions
 and recovery instructions.

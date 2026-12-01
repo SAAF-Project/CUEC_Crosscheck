@@ -40,8 +40,10 @@ continues to work; a second conflicting label is rejected.
 
 ## Reproduction and limits
 
-Run `python -m unittest discover -s tests -q` for 92 synthetic tests; all 57
-original #7 methods are retained. Tests pass on Python 3.9 and 3.12.
+The #8 integration recorded 92 synthetic tests and retained all 57 original #7
+methods. The earlier Python 3.9 test result did not cover a clean installation
+of the pinned runtime. Use the [current setup instructions](../README.md#setup)
+for the supported runtime, then run `python -m unittest discover -s tests -q`.
 Install the existing pinned `requirements.txt` in an isolated environment, run
 `python -m pip check`, then `python scripts/smoke_documents.py` to exercise real
 parsers with generated documents. `python scripts/check_standards.py` measures

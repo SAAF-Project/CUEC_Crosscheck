@@ -314,17 +314,6 @@ class SecondReviewTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(requests, [])
 
-    def test_docx_tables_are_read(self):
-        cell = lambda t: types.SimpleNamespace(text=t)
-        table = types.SimpleNamespace(rows=[types.SimpleNamespace(cells=[cell("IT-AC-02"), cell("Quarterly\nreview")])])
-        doc = types.SimpleNamespace(paragraphs=[types.SimpleNamespace(text="Controls")], tables=[table])
-        path = Path(tempfile.mkdtemp()) / "org.docx"
-        path.write_bytes(b"")
-        with mock.patch.dict(sys.modules, {"docx": types.SimpleNamespace(Document=lambda p: doc)}):
-            text = agent._extract_text_from_file(path)
-        self.assertIn("| IT-AC-02 | Quarterly review |", text)
-        self.assertIn("IT-AC-02", agent.org_control_ids(text))
-
     def test_markdown_cells_are_inert_and_robust(self):
         out = Path(tempfile.mkdtemp()) / "m.md"
         agent.write_markdown_table([{"cuec_id": 7, "cuec_description": "<img src=x onerror=alert(1)> a|b",
@@ -569,16 +558,21 @@ class NovemberReviewRepairs(unittest.TestCase):
 class FailurePathArtifacts(unittest.TestCase):
     """A failed invocation must invalidate a previous complete run in the same folder."""
 
-    def completed_run(self):
+    def model_with_finding(self):
         rows = json.loads(crosscheck_answer().split("\n")[1])
         rows[0].update(match_status="No match", org_control_ref=None, org_control_description=None)
         findings = [{"id": "F-01", "title": "Access gap", "risk_rating": "High", "evidence_references": ["UEC-01"],
                      "observation": "UEC-01 has no matching control.", "recommendation": "Implement the access review."}]
-        code, out, _ = run_agent(FakeModel(INVENTORY, crosscheck_answer(rows, findings=findings)))
+        return FakeModel(INVENTORY, crosscheck_answer(rows, findings=findings))
+
+    def completed_run(self):
+        code, out, _ = run_agent(self.model_with_finding())
         self.assertEqual(code, 0)
         self.assertTrue(json.loads((out / "gap_findings.json").read_text()))
         metadata = json.loads((out / "run_metadata.json").read_text())
         self.assertEqual(metadata["status"], "Red")
+        self.assertEqual(metadata["phase"], "complete")
+        self.assertTrue(metadata["gap_findings_exported"])
         return out, metadata["run_id"]
 
     def assert_invalidated(self, out, old_id, attempts, completed, uncertain):
@@ -595,6 +589,117 @@ class FailurePathArtifacts(unittest.TestCase):
         self.assertEqual(metadata["model_stages_completed"], completed)
         self.assertEqual(metadata["model_outcome_uncertain"], uncertain)
         self.assertNotIn("secret-exception-content", json.dumps(metadata))
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX file modes")
+    def test_replacing_private_json_preserves_owner_only_access(self):
+        for mode in (0o600, 0o400):
+            with self.subTest(mode=oct(mode)):
+                out, _ = self.completed_run()
+                evidence = [out / "run_metadata.json", out / "gap_findings.json"]
+                for path in evidence:
+                    path.chmod(mode)
+
+                previous_umask = os.umask(0o022)
+                try:
+                    code, _, _ = run_agent(self.model_with_finding(), out=out)
+                finally:
+                    os.umask(previous_umask)
+
+                self.assertEqual(code, 0)
+                for path in evidence:
+                    self.assertEqual(path.stat().st_mode & 0o777, mode, path.name)
+
+    def test_blocked_html_path_invalidates_previous_metadata_before_model_calls(self):
+        out, old_id = self.completed_run()
+        html = out / "report.html"
+        html.unlink()
+        html.mkdir()
+        model = self.model_with_finding()
+        try:
+            code, _, _ = run_agent(model, out=out)
+        finally:
+            metadata = json.loads((out / "run_metadata.json").read_text())
+            self.assertNotEqual(metadata["run_id"], old_id)
+            self.assertEqual(metadata["status"], "Incomplete")
+            self.assertFalse(metadata["gap_findings_exported"])
+            self.assertEqual(json.loads((out / "gap_findings.json").read_text()), [])
+        self.assertEqual(code, 2)
+        self.assertEqual(model.requests, [])
+        self.assertIn("UNABLE TO CONCLUDE", (out / "cuec_matches.md").read_text())
+
+    def test_preflight_metadata_write_failure_removes_previous_complete_marker(self):
+        out, _ = self.completed_run()
+        metadata_path = out / "run_metadata.json"
+        replace = Path.replace
+
+        def fail_metadata(path, target):
+            if target == metadata_path:
+                raise OSError("synthetic metadata write failure")
+            return replace(path, target)
+
+        with mock.patch.object(Path, "replace", fail_metadata):
+            code, _, requests = run_agent(self.model_with_finding(), out=out)
+        self.assertEqual(code, 2)
+        self.assertEqual(requests, [])
+        self.assertFalse(metadata_path.exists())
+        self.assertEqual(json.loads((out / "gap_findings.json").read_text()), [])
+
+    def test_preflight_findings_write_failure_removes_previous_findings(self):
+        out, old_id = self.completed_run()
+        findings_path = out / "gap_findings.json"
+        replace = Path.replace
+
+        def fail_findings(path, target):
+            if target == findings_path:
+                raise OSError("synthetic findings write failure")
+            return replace(path, target)
+
+        with mock.patch.object(Path, "replace", fail_findings):
+            code, _, requests = run_agent(self.model_with_finding(), out=out)
+        self.assertEqual(code, 2)
+        self.assertEqual(requests, [])
+        self.assertFalse(findings_path.exists())
+        metadata = json.loads((out / "run_metadata.json").read_text())
+        self.assertNotEqual(metadata["run_id"], old_id)
+        self.assertEqual(metadata["status"], "Incomplete")
+
+    def test_final_html_write_failure_keeps_findings_empty(self):
+        out, old_id = self.completed_run()
+        write_html = agent.write_html_report
+        findings_during_write = []
+
+        def fail_final_html(matches, *args, **kwargs):
+            if matches:
+                findings_during_write.append(json.loads((out / "gap_findings.json").read_text()))
+                raise OSError("synthetic final HTML write failure")
+            write_html(matches, *args, **kwargs)
+
+        with mock.patch.object(agent, "write_html_report", side_effect=fail_final_html):
+            try:
+                code, _, _ = run_agent(self.model_with_finding(), out=out)
+            finally:
+                self.assertEqual(findings_during_write, [[]])
+                self.assertEqual(json.loads((out / "gap_findings.json").read_text()), [])
+        self.assertEqual(code, 2)
+        self.assert_invalidated(out, old_id, 2, 2, False)
+
+    def test_final_metadata_write_failure_withdraws_findings(self):
+        out, old_id = self.completed_run()
+        metadata_path = out / "run_metadata.json"
+        replace = Path.replace
+
+        def fail_final_metadata(path, target):
+            if target == metadata_path and json.loads(path.read_text())["status"] == "Red":
+                self.assertEqual(json.loads(metadata_path.read_text())["status"], "Incomplete")
+                self.assertTrue(json.loads((out / "gap_findings.json").read_text()))
+                raise OSError("synthetic final metadata write failure")
+            return replace(path, target)
+
+        with mock.patch.object(Path, "replace", fail_final_metadata):
+            code, _, requests = run_agent(self.model_with_finding(), out=out)
+        self.assertEqual(code, 2)
+        self.assertEqual(len(requests), 2)
+        self.assert_invalidated(out, old_id, 2, 2, False)
 
     def test_missing_key_invalidates_preceding_complete_findings(self):
         out, old_id = self.completed_run()
