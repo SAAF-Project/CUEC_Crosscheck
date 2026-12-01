@@ -43,6 +43,11 @@ def check_revision(expected: str) -> None:
 
 
 def test_summary(result: EvidenceResult) -> dict:
+    verdict = "unknown"
+    if not result.wasSuccessful():
+        verdict = "fail"
+    elif result.testsRun and result.successful_tests == result.testsRun and not result.skipped:
+        verdict = "pass"
     return {
         "started": result.testsRun,
         "passed": result.successful_tests,
@@ -51,7 +56,7 @@ def test_summary(result: EvidenceResult) -> dict:
         "skipped_events": len(result.skipped),
         "expected_failures": len(result.expectedFailures),
         "unexpected_successes": len(result.unexpectedSuccesses),
-        "result": "fail" if not result.wasSuccessful() else "pass" if result.successful_tests else "unknown",
+        "result": verdict,
     }
 
 
@@ -73,12 +78,15 @@ def evidence_report(outcomes: list[bool], subject: dict, summary: dict, summary_
             item["limitations"] = ["This offline check does not verify organisation-policy inheritance."]
         if ident == "tests":
             verdict = summary["result"]
+            executed = verdict != "unknown" or summary["passed"] > 0 or summary["expected_failures"] > 0
             item.update(
                 scope="unit_tests", validity="valid",
-                execution="executed" if verdict != "unknown" else "unknown", result=verdict,
+                execution="executed" if executed else "unknown", result=verdict,
                 evidence=["unit-tests.json", "SHA-256 " + summary_sha],
                 limitations=[
                     "Native unittest outcome from the same checkout; no model, customer or production execution.",
+                    f"Required suite: {summary['passed']} passed, {summary['skipped_events']} skip event(s), "
+                    f"{summary['expected_failures']} expected failure(s).",
                     "Document smoke tests and Customs are separate workflow steps and are outside this result.",
                 ],
             )

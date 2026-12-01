@@ -264,6 +264,9 @@ version for 14 days. The envelope uses the
 [template evidence schema](https://github.com/SAAF-Project/agent-template/blob/9dbe62452ac5838b150744857eb83b81c06c1063/schemas/evidence-v1.schema.json)
 and links to the digest of the native unittest summary. Select the workflow's
 tested merge SHA in Agent Auditor when reviewing a pull request artifact.
+The required test suite reports a pass only when every test passed. A skipped
+test or expected failure leaves the test result unknown and the standards job
+fails with its evidence retained. Actual test failures remain failures.
 Document smoke tests and Customs have separate check results.
 
 The exact canonical finding schema and its provenance are in `schemas/`.
