@@ -34,8 +34,10 @@ BOX = ArrayObject([NumberObject(i) for i in (0, 0, 1, 1)])
 MISSING_STREAM = object()
 
 
-def write_pdf(path, contents, *, form=None, annotation=None):
+def write_pdf(path, contents, *, form=None, annotation=None, title=None):
     writer = PdfWriter()
+    if title is not None:
+        writer.add_metadata({"/Title": title})
     font = mapping(Type=name("Font"), Subtype=name("Type1"), BaseFont=name("Helvetica"))
     bitmap = stream(b"\x00\x00\x00", Type=name("XObject"), Subtype=name("Image"),
                     Width=NumberObject(1), Height=NumberObject(1),

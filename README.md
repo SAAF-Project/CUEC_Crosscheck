@@ -75,8 +75,27 @@ python3 cuec_crosscheck.py \
 | `cuec_matches.md` | Markdown | Full match table for review or documentation |
 | `cuec_matches.csv` | CSV | Import into Google Sheets / Excel |
 | `gap_findings.json` | JSON | Draft findings validated against the pinned SAAF schema; empty on Incomplete |
-| `run_metadata.json` | JSON | Fresh run ID, status, reasons, exact extracted-text hashes, inventory and uncertain model-stage state |
+| `run_metadata.json` | JSON | Fresh run ID, status, reasons, per-report file hashes and intake status, extracted-text hashes, inventory and uncertain model-stage state |
 | `cuec_crosscheck.log` | Text | Run events and returned response text at DEBUG, including pre-output narrative when present |
+
+### Source file evidence
+
+`input_files` records `vendor` and `organization` separately. Each entry has an intake
+`status`, the full SHA-256 `sha256` and the captured `size_bytes`. The run captures a
+bounded sequence of bytes from each regular file and uses those same bytes for both
+the hash and extraction. A PDF metadata change can change the file hash even when
+the extracted text stays identical.
+
+- `accepted` means the file passed local extraction and text limits. The run has its own verdict and still requires auditor review.
+- `rejected` means the file was captured but extraction or text limits blocked its use. The digest and byte count identify the rejected file.
+- `missing`, `not_regular`, `unsupported_format`, `unreadable`, `too_large` and `not_attempted` carry a null digest and byte count.
+- `interrupted` carries a digest and byte count only if the byte capture and hash finished before the interruption.
+
+Local intake happens before checking credentials or constructing the model client.
+`input_text_sha256` still records the two extracted-text hashes together when preflight
+passes. Only extracted text is supplied to the model. The file hashes allow a later
+byte comparison with retained originals. Origin, signature and professional approval
+require separate evidence.
 
 ## RAG status
 

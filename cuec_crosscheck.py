@@ -20,17 +20,19 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 import time
 import unicodedata
 from html import escape as _html_escape
+from io import BytesIO, TextIOWrapper
 from pathlib import Path
-from typing import Optional
+from typing import BinaryIO, Optional
 
 import anthropic
 from loguru import logger
 from finding_contract import ContractError, SCHEMA_SHA256, validate_findings
-from pdf_intake import PDFIntakeError, extract_pdf_text
+from pdf_intake import PDFIntakeError, extract_pdf_stream, extract_pdf_text
 
 # Stderr sink only at startup; file sink is added in main() once output_dir is known.
 logger.remove()
@@ -82,6 +84,7 @@ FINDING_STATUSES = ("Open", "In Progress", "Closed")
 NO_REFERENCE = ("", "null", "none", "n/a", "na", "-", "—", "not applicable")
 # Input limits. A crafted or padded report could exhaust memory in the parser or run up the API bill
 # ("denial of wallet"). Past a limit the run stops; text is never cut silently (SAAF Guard SG13, SG17).
+REPORT_SUFFIXES = {".pdf", ".docx", ".txt"}
 MAX_INPUT_BYTES = 25 * 1024 * 1024  # per file, checked before parsing
 MAX_INPUT_CHARS = 400_000           # per document after extraction, roughly 100k tokens
 # Characters that change how text is displayed without being visible: bidirectional overrides
@@ -397,30 +400,38 @@ def build_system_prompt() -> str:
     return f"{_read_system_prompt()}\n\n{DATA_NOTICE}"
 
 
-def _extract_text_from_file(path: Path) -> str:
+def _extract_text_from_file(path: Path, *, source: Optional[BinaryIO] = None) -> str:
+    """Extract by filename format, optionally from bytes captured by the run."""
     suffix = path.suffix.lower()
+    if suffix not in REPORT_SUFFIXES:
+        raise ValueError(f"Unsupported file format: {suffix}. Supported: PDF, DOCX, TXT")
     if suffix == ".txt":
-        return path.read_text(encoding="utf-8")
-    elif suffix == ".pdf":
+        if source is None:
+            return path.read_text(encoding="utf-8")
+        with TextIOWrapper(source, encoding="utf-8") as reader:
+            return reader.read()
+    if suffix == ".pdf":
         try:
-            return extract_pdf_text(path)
+            return extract_pdf_text(path) if source is None else extract_pdf_stream(source)
         except ImportError:
             logger.error("pypdf not installed. Install with: pip install pypdf")
             sys.exit(1)
-    elif suffix == ".docx":
-        try:
-            from docx import Document
-            doc = Document(str(path))
-            # Control matrices usually sit in Word tables; reading paragraphs alone would miss them
-            # and turn real controls into false "No match" rows. Each row becomes one "| a | b |" line.
-            rows = ["| " + " | ".join(" ".join(c.text.split()) for c in row.cells) + " |"
-                    for table in doc.tables for row in table.rows]
-            return "\n".join([p.text for p in doc.paragraphs] + rows)
-        except ImportError:
-            logger.error("python-docx not installed. Install with: pip install python-docx")
-            sys.exit(1)
-    else:
-        raise ValueError(f"Unsupported file format: {suffix}. Supported: PDF, DOCX, TXT")
+    try:
+        from docx import Document
+        doc = Document(str(path) if source is None else source)
+        # Control matrices usually sit in Word tables; reading paragraphs alone would miss them
+        # and turn real controls into false "No match" rows. Each row becomes one "| a | b |" line.
+        rows = ["| " + " | ".join(" ".join(c.text.split()) for c in row.cells) + " |"
+                for table in doc.tables for row in table.rows]
+        return "\n".join([p.text for p in doc.paragraphs] + rows)
+    except ImportError:
+        logger.error("python-docx not installed. Install with: pip install python-docx")
+        sys.exit(1)
+
+
+def _open_report_nonblocking(path: str, flags: int) -> int:
+    # Let the caller inspect the opened file's type without blocking on a named pipe.
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
 
 
 def _unique_json_object(pairs):
@@ -987,6 +998,10 @@ def main() -> None:
     model_attempts = 0
     model_stages_completed = 0
     model_outcome_uncertain = False
+    input_files = {
+        role: {"status": "not_attempted", "sha256": None, "size_bytes": None}
+        for role in ("vendor", "organization")
+    }
     input_text_sha256 = None
     expected_ids = []
 
@@ -997,7 +1012,8 @@ def main() -> None:
             "model": MODEL, "model_attempts": model_attempts,
             "model_stages_completed": model_stages_completed,
             "model_outcome_uncertain": model_outcome_uncertain,
-            "input_text_sha256": input_text_sha256, "inventory": expected_ids,
+            "input_files": input_files, "input_text_sha256": input_text_sha256,
+            "inventory": expected_ids,
             "finding_schema_sha256": SCHEMA_SHA256,
         }, indent=2), encoding="utf-8")
 
@@ -1049,12 +1065,6 @@ def main() -> None:
         validate_findings([])
     except ContractError:
         stop("finding contract is unavailable or differs from the reviewed version")
-    if not args.vendor_report.is_file():
-        stop("vendor report is missing or is not a file", 1)
-    if not args.org_report.is_file():
-        stop("organizational report is missing or is not a file", 1)
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        stop("ANTHROPIC_API_KEY environment variable is not set", 1)
 
     # File sink: DEBUG level so CoT reasoning and match decisions are captured on disk.
     log_path = args.output_dir / "cuec_crosscheck.log"
@@ -1066,46 +1076,60 @@ def main() -> None:
         rotation="10 MB",
     )
 
-    # Log input document provenance for audit trail.
-    vendor_path = args.vendor_report.resolve()
-    org_path = args.org_report.resolve()
-    logger.info(
-        "Input | vendor_report={} | size={} bytes",
-        vendor_path,
-        vendor_path.stat().st_size,
-    )
-    logger.info(
-        "Input | org_report={} | size={} bytes",
-        org_path,
-        org_path.stat().st_size,
-    )
     logger.info("Output directory: {}", args.output_dir.resolve())
 
-    # Size first, before a parser touches the file: a crafted PDF or DOCX can be a memory bomb.
-    for name, path in (("vendor report", vendor_path), ("organizational report", org_path)):
-        if path.stat().st_size > MAX_INPUT_BYTES:
-            stop(f"the {name} is larger than {MAX_INPUT_BYTES // (1024 * 1024)} MB")
-
-    def read_report(role: str, path: Path) -> str:
-        logger.info("Reading {}: {}", role, path)
+    def read_report(key: str, role: str, path: Path) -> str:
+        evidence = input_files[key]
         try:
-            return _extract_text_from_file(path)
-        except PDFIntakeError as exc:
-            stop(f"the {role} PDF {exc}; input not assessed")
-        except (Exception, SystemExit) as exc:
-            stop(f"document text extraction failed for the {role} ({type(exc).__name__})")
+            if path.suffix.lower() not in REPORT_SUFFIXES:
+                evidence["status"] = "unsupported_format"
+                stop(f"the {role} has an unsupported file format (expected PDF, DOCX or TXT)")
+            try:
+                with open(path, "rb", opener=_open_report_nonblocking) as source:
+                    info = os.fstat(source.fileno())
+                    if not stat.S_ISREG(info.st_mode):
+                        evidence["status"] = "not_regular"
+                        stop(f"the {role} is not a regular file", 1)
+                    # The bounded read also covers a regular file that grows after fstat.
+                    data = source.read(MAX_INPUT_BYTES + 1) if info.st_size <= MAX_INPUT_BYTES else None
+            except FileNotFoundError:
+                evidence["status"] = "missing"
+                stop(f"the {role} is missing", 1)
+            except (IsADirectoryError, NotADirectoryError):
+                evidence["status"] = "not_regular"
+                stop(f"the {role} is not a regular file", 1)
+            except OSError as exc:
+                evidence["status"] = "unreadable"
+                stop(f"could not read the {role} ({type(exc).__name__})")
+            if data is None or len(data) > MAX_INPUT_BYTES:
+                evidence["status"] = "too_large"
+                stop(f"the {role} is larger than {MAX_INPUT_BYTES // (1024 * 1024)} MB")
+            # Fingerprint the same immutable bytes consumed by the parser, without reopening the path.
+            evidence.update(status="rejected", sha256=hashlib.sha256(data).hexdigest(),
+                            size_bytes=len(data))
+            logger.info("Input | {}={} | size={} bytes", role, path.absolute(), len(data))
+            try:
+                with BytesIO(data) as source:
+                    text = _extract_text_from_file(path, source=source)
+            except PDFIntakeError as exc:
+                stop(f"the {role} PDF {exc}; input not assessed")
+            except (Exception, SystemExit) as exc:
+                stop(f"document text extraction failed for the {role} ({type(exc).__name__})")
+            if len(text.split()) < 2:
+                stop(f"the {role} has no readable text (a scanned PDF needs OCR first)")
+            if len(text) > MAX_INPUT_CHARS:
+                stop(f"the {role} has {len(text):,} characters of text, more than {MAX_INPUT_CHARS:,}; "
+                     f"send the relevant section only")
+            evidence["status"] = "accepted"
+            return text
+        except KeyboardInterrupt:
+            evidence["status"] = "interrupted"
+            stop(f"local intake was interrupted for the {role}")
 
-    vendor_text = read_report("vendor report", args.vendor_report)
-    org_text = read_report("organizational report", args.org_report)
-
-    for name, text in (("vendor report", vendor_text), ("organizational report", org_text)):
-        # A scanned PDF gives no text: there is nothing to check.
-        if len(text.split()) < 2:
-            stop(f"the {name} has no readable text (a scanned PDF needs OCR first)")
-        # Too long is stopped, never cut: cutting could hide the CUEC or control that matters.
-        if len(text) > MAX_INPUT_CHARS:
-            stop(f"the {name} has {len(text):,} characters of text, more than {MAX_INPUT_CHARS:,}; "
-                 f"send the relevant section only")
+    vendor_text = read_report("vendor", "vendor report", args.vendor_report)
+    org_text = read_report("organization", "organizational report", args.org_report)
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        stop("ANTHROPIC_API_KEY environment variable is not set", 1)
     input_text_sha256 = {"vendor": hashlib.sha256(vendor_text.encode()).hexdigest(),
                          "organization": hashlib.sha256(org_text.encode()).hexdigest()}
 
