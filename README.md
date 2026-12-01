@@ -253,6 +253,12 @@ cases from #9. After installing the pinned requirements, run
 generated synthetic documents. Neither command uses a real model. The
 nine-standard checker measures structure, not model quality or pilot acceptance.
 
+CI installs from `requirements-ci.lock` on Ubuntu x86_64 with Python 3.11
+and 3.12. The lock pins direct and transitive dependencies by wheel
+SHA-256. Keep `requirements.txt` for portable CLI installs. When updating
+dependencies, review the resolved versions and PyPI wheel hashes for both
+Python versions and verify both CI runs.
+
 CI also retains `standards.json` and `unit-tests.json` for each Python
 version for 14 days. The envelope uses the
 [template evidence schema](https://github.com/SAAF-Project/agent-template/blob/9dbe62452ac5838b150744857eb83b81c06c1063/schemas/evidence-v1.schema.json)
