@@ -1000,6 +1000,32 @@ def print_summary(matches: list, gap_findings: list) -> None:
     print("=" * 50 + "\n")
 
 
+def _lock_output_directory(directory: Path) -> BinaryIO:
+    """Keep the lock inode in place so every writer sees the same operating-system lock."""
+    lock_path = directory / ".cuec-run.lock"
+
+    def open_private(path, flags):
+        return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
+
+    if lock_path.is_symlink():
+        raise OSError("the output lock cannot be a symlink")
+    lock = open(lock_path, "a+b", opener=open_private)
+    try:
+        if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
+            raise OSError("the output lock must be a regular file")
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException:
+        lock.close()
+        raise
+    return lock
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="CUEC Crosscheck Agent — match vendor CUECs to organizational controls"
@@ -1021,7 +1047,18 @@ def main() -> None:
         help="regular expression for the organization's own control IDs; its first group, or whole match, is the ID",
     )
     args = parser.parse_args()
-    args.output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        lock = _lock_output_directory(args.output_dir)
+    except OSError as exc:
+        print(f"Overall status: Incomplete\n  could not lock the output directory ({type(exc).__name__})",
+              file=sys.stderr)
+        sys.exit(2)
+    with lock:
+        _run(args)
+
+
+def _run(args: argparse.Namespace) -> None:
     run_id = secrets.token_hex(12)
     model_attempts = 0
     model_stages_completed = 0
