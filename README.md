@@ -77,7 +77,7 @@ python3 cuec_crosscheck.py \
 | `cuec_matches.md` | Markdown | Full match table for review or documentation |
 | `cuec_matches.csv` | CSV | Import into Google Sheets / Excel |
 | `gap_findings.json` | JSON | Draft findings validated against the pinned SAAF schema; empty on Incomplete |
-| `run_metadata.json` | JSON | Fresh run ID, status, reasons, per-report file hashes and intake status, extracted-text hashes, inventory and uncertain model-stage state |
+| `run_metadata.json` | JSON | Fresh run ID, status, reasons, per-report file hashes and intake status, extracted-text hashes, inventory, uncertain model-stage state and review-artifact hashes |
 | `cuec_crosscheck.log` | Text | Run events and returned response text at DEBUG, including pre-output narrative when present |
 
 ### Source file evidence
@@ -151,8 +151,12 @@ The HTML report shows an overall Red / Amber / Green status, or Incomplete when 
   the CLI replaces `run_metadata.json` with an Incomplete marker for the new run, clears findings to `[]` and resets the reports.
   At completion it writes the reports and findings before publishing complete metadata. Use the results only after exit status 0
   and a readable sidecar for the new `run_id` with `phase: complete`, a Green, Amber or Red status and `gap_findings_exported: true`.
-  Each JSON file is replaced atomically. On POSIX, JSON files use mode `0600` or tighter if the existing mode or umask restricts it.
-  If replacement fails during invalidation, the CLI tries to remove the affected JSON file.
+  For a concluded run, `output_files` in that sidecar records the SHA-256 and exact byte count of the four review artifacts.
+  Compare received files to these fields in the retained sidecar before importing them. Incomplete runs publish `output_files: null`.
+  Older sidecars without this field provide no output-byte fingerprint. Retain the expected sidecar separately if it will be used
+  to detect later substitutions. The fingerprints establish byte equality with that record. Auditor review is still required.
+  The four review artifacts and the sidecar are replaced individually. On POSIX, they use mode `0600` or tighter when restricted by
+  the existing mode or umask. If replacement fails during invalidation, the CLI tries to remove the affected JSON file.
   An abrupt stop before replacing the initial marker can leave the preceding run in place. A stop during output writes can leave
   partial reports or nonempty findings beside an Incomplete or missing sidecar. A filesystem that blocks replacement and removal
   can prevent invalidation. SDK automatic retries are disabled. A timed-out or interrupted model stage remains uncertain and needs

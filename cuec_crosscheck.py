@@ -26,7 +26,7 @@ import time
 import unicodedata
 from contextlib import suppress
 from html import escape as _html_escape
-from io import BytesIO, TextIOWrapper
+from io import BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import BinaryIO, Optional
@@ -704,7 +704,7 @@ def _status_note(rag: str) -> str:
 
 
 def write_markdown_table(matches: list, output_path: Path, rag: Optional[str] = None,
-                         problems: Optional[list] = None) -> None:
+                         problems: Optional[list] = None) -> dict:
     rag = rag or _compute_rag(matches, problems)
     head = [f"**Overall status: {rag}.** AI-assisted output; an auditor reviews it before reliance.\n"]
     if rag == "Incomplete":
@@ -732,8 +732,9 @@ def write_markdown_table(matches: list, output_path: Path, rag: Optional[str] = 
         ]
         lines.append("| " + " | ".join(row) + " |")
 
-    output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    receipt = _replace_text(output_path, "\n".join(lines) + "\n")
     logger.info("Markdown table written to {}", output_path)
+    return receipt
 
 
 def csv_safe(value: object) -> object:
@@ -747,28 +748,32 @@ def csv_safe(value: object) -> object:
     return "'" + value if value[:1] in ("=", "+", "-", "@", "\t", "\r", "\n") else value
 
 
-def write_csv(matches: list, output_path: Path, rag: Optional[str] = None) -> None:
+def write_csv(matches: list, output_path: Path, rag: Optional[str] = None) -> dict:
     """One row per CUEC. The run's status leads every row, so it survives sorting and filtering."""
     rag = rag or _compute_rag(matches)
     fieldnames = [
         "run_status", "cuec_id", "cuec_description", "match_status",
         "org_control_ref", "org_control_description", "org_control_text", "rationale",
     ]
-    with output_path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+    with StringIO(newline="") as buffer:
+        writer = csv.DictWriter(buffer, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(dict({k: csv_safe(v) for k, v in m.items() if k != "run_status"},
                               run_status=_status_note(rag)) for m in matches)
+        receipt = _replace_text(output_path, buffer.getvalue(), translate_newlines=False)
     logger.info("CSV written to {}", output_path)
+    return receipt
 
 
-def _replace_text(output_path: Path, text: str) -> None:
+def _replace_text(output_path: Path, text: str, *, translate_newlines: bool = True) -> dict:
+    """Publish the artifact and return a fingerprint of the exact written bytes."""
+    data = (text.replace("\n", os.linesep) if translate_newlines else text).encode("utf-8")
     staged = None
     try:
-        with NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+        with NamedTemporaryFile(mode="wb", delete=False,
                                 prefix=f".{output_path.name}.", dir=output_path.parent) as file:
             staged = Path(file.name)
-            file.write(text)
+            file.write(data)
         if os.name == "posix":
             with suppress(FileNotFoundError):
                 previous_mode = output_path.lstat().st_mode
@@ -779,14 +784,16 @@ def _replace_text(output_path: Path, text: str) -> None:
             with suppress(OSError):
                 staged.unlink(missing_ok=True)
         raise
+    return {"sha256": hashlib.sha256(data).hexdigest(), "size_bytes": len(data)}
 
 
-def write_gap_findings(gap_findings: list, output_path: Path) -> None:
-    _replace_text(
+def write_gap_findings(gap_findings: list, output_path: Path) -> dict:
+    receipt = _replace_text(
         output_path,
         json.dumps(gap_findings, indent=2, ensure_ascii=False),
     )
     logger.info("Gap findings JSON written to {}", output_path)
+    return receipt
 
 
 def _compute_rag(matches: list, problems: Optional[list] = None) -> str:
@@ -812,7 +819,7 @@ def write_html_report(
     org_report_name: str,
     output_path: Path,
     problems: Optional[list] = None,
-) -> None:
+) -> dict:
     rag = _compute_rag(matches, problems)
     total = len(matches)
     matched = sum(1 for m in matches if m.get("match_status") == "Matched")
@@ -979,8 +986,9 @@ def write_html_report(
 </body>
 </html>"""
 
-    output_path.write_text(html, encoding="utf-8")
+    receipt = _replace_text(output_path, html)
     logger.info("HTML report written to {}", output_path)
+    return receipt
 
 
 def print_summary(matches: list, gap_findings: list) -> None:
@@ -1072,7 +1080,7 @@ def _run(args: argparse.Namespace) -> None:
     metadata_path = args.output_dir / "run_metadata.json"
     findings_path = args.output_dir / "gap_findings.json"
 
-    def metadata(status: str, problems: list, phase: str) -> None:
+    def metadata(status: str, problems: list, phase: str, output_files: Optional[dict] = None) -> None:
         _replace_text(metadata_path, json.dumps({
             "schema_version": "1.0", "run_id": run_id, "phase": phase,
             "status": status, "problems": problems, "gap_findings_exported": status != "Incomplete",
@@ -1081,14 +1089,16 @@ def _run(args: argparse.Namespace) -> None:
             "model_outcome_uncertain": model_outcome_uncertain,
             "input_files": input_files, "input_text_sha256": input_text_sha256,
             "inventory": expected_ids,
-            "finding_schema_sha256": SCHEMA_SHA256,
+            "finding_schema_sha256": SCHEMA_SHA256, "output_files": output_files,
         }, indent=2))
 
-    def write_reports(matches: list, findings: list, rag: str, problems: list) -> None:
-        write_markdown_table(matches, args.output_dir / "cuec_matches.md", rag, problems)
-        write_csv(matches, args.output_dir / "cuec_matches.csv", rag)
-        write_html_report(matches, findings, args.vendor_report.name, args.org_report.name,
-                          args.output_dir / "report.html", problems)
+    def write_reports(matches: list, findings: list, rag: str, problems: list) -> dict:
+        return {
+            "cuec_matches.md": write_markdown_table(matches, args.output_dir / "cuec_matches.md", rag, problems),
+            "cuec_matches.csv": write_csv(matches, args.output_dir / "cuec_matches.csv", rag),
+            "report.html": write_html_report(matches, findings, args.vendor_report.name, args.org_report.name,
+                                             args.output_dir / "report.html", problems),
+        }
 
     def invalidate(reason: str, phase: str) -> None:
         try:
@@ -1283,10 +1293,10 @@ def _run(args: argparse.Namespace) -> None:
     # Every output says the run's status, so an Incomplete table cannot be read as a result.
     rag = _compute_rag(matches, problems)
     try:
-        write_reports(matches, gap_findings, rag, problems)
-        write_gap_findings(gap_findings if rag != "Incomplete" else [], findings_path)
-        # A complete marker is published only after the reports and findings are written.
-        metadata(rag, problems, "complete")
+        output_files = write_reports(matches, gap_findings, rag, problems)
+        output_files[findings_path.name] = write_gap_findings(gap_findings if rag != "Incomplete" else [], findings_path)
+        # Publish evidence only after every artifact of a concluded run has been written.
+        metadata(rag, problems, "complete", output_files if rag != "Incomplete" else None)
     except (OSError, KeyboardInterrupt) as exc:
         stop(f"could not publish run outputs ({type(exc).__name__})")
 
