@@ -8,6 +8,7 @@ Run from the repo root:  python -m unittest discover -s tests
 
 import contextlib
 import csv
+import hashlib
 import io
 import json
 import os
@@ -575,6 +576,36 @@ class FailurePathArtifacts(unittest.TestCase):
         self.assertTrue(metadata["gap_findings_exported"])
         return out, metadata["run_id"]
 
+    def test_completed_metadata_binds_exact_review_artifacts(self):
+        out, _ = self.completed_run()
+        metadata = json.loads((out / "run_metadata.json").read_bytes())
+        filenames = ("cuec_matches.md", "cuec_matches.csv", "report.html", "gap_findings.json")
+        expected = {}
+        for name in filenames:
+            raw = (out / name).read_bytes()
+            expected[name] = {"sha256": hashlib.sha256(raw).hexdigest(), "size_bytes": len(raw)}
+        self.assertEqual(metadata.get("output_files"), expected)
+        self.assertIn(b"\r\n", (out / "cuec_matches.csv").read_bytes())
+        if os.name == "posix":
+            for name in filenames:
+                self.assertEqual((out / name).stat().st_mode & 0o077, 0, name)
+
+    def test_artifact_replaced_before_metadata_cannot_inherit_the_original_fingerprint(self):
+        write_html = agent.write_html_report
+        replacement = b"Different synthetic review artifact."
+
+        def replace_before_metadata(matches, findings, vendor, organization, output_path, problems):
+            receipt = write_html(matches, findings, vendor, organization, output_path, problems)
+            if matches:
+                output_path.write_bytes(replacement)
+            return receipt
+
+        with mock.patch.object(agent, "write_html_report", side_effect=replace_before_metadata):
+            out, _ = self.completed_run()
+        metadata = json.loads((out / "run_metadata.json").read_bytes())
+        self.assertEqual((out / "report.html").read_bytes(), replacement)
+        self.assertNotEqual(metadata["output_files"]["report.html"]["sha256"], hashlib.sha256(replacement).hexdigest())
+
     def assert_invalidated(self, out, old_id, attempts, completed, uncertain):
         self.assertEqual(json.loads((out / "gap_findings.json").read_text()), [])
         self.assertIn(">Incomplete<", (out / "report.html").read_text())
@@ -585,6 +616,8 @@ class FailurePathArtifacts(unittest.TestCase):
         self.assertNotEqual(metadata["run_id"], old_id)
         self.assertEqual(metadata["status"], "Incomplete")
         self.assertFalse(metadata["gap_findings_exported"])
+        self.assertIn("output_files", metadata)
+        self.assertIsNone(metadata["output_files"])
         self.assertEqual(metadata["model_attempts"], attempts)
         self.assertEqual(metadata["model_stages_completed"], completed)
         self.assertEqual(metadata["model_outcome_uncertain"], uncertain)

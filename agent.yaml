@@ -8,7 +8,9 @@ description: "Matches the CUECs in a vendor assurance report (ISAE 3402 / SOC 2)
 category: IT General Controls
 language: Python
 # The CLI consumes vendor and organization files supplied by the operator.
-# Shared finding fields are a format reference. The local sidecar has no viewer adapter.
+# Shared finding fields are a format reference. For a concluded run, the local
+# run_metadata.json sidecar binds the four review artifacts by SHA-256 and size.
+# A downstream viewer adapter remains a separate integration.
 depends_on: []
 tags: [cuec, soc2, isae-3402, vendor-assurance, anthropic]
 
